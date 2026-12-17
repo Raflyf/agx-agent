@@ -201,7 +201,7 @@ def main() -> int:
             "QUOTA-SAVING SUBAGENT PROTOCOL: "
             "1) Do NOT call `agx_relay_chat` or poll `agx_task_status` directly in the primary conversation. "
             f"2) Gather only minimal local file/diff context if needed, then delegate this turn to the lightweight Haiku subagent `gemini-web` (via the Task / Agent subagent tool) passing `host_session_key={safe_key}` and the user's message. "
-            f"3) Apply any local file edits requested by Gemini Web's reply, verify any workspace changes independently (check modified files, run syntax/test/HTTP checks, and confirm evidence from `verified_after_write=True` / `checks`—if a check fails or evidence is missing, relay the exact failure back to `gemini-web` to fix), and output the verified answer with status line `✦ Gemini Web · {mdl_disp} ({eff})`."
+            f"3) Orchestrator Verification & Triage: inspect `verified_after_write` / `checks` and independently verify modified files against disk/runtime (syntax/test/HTTP check). If bugs or misses remain: fix trivial/localized issues (typos, imports, small 1-block syntax/ID fixes) directly on the host and re-verify; for complex logic, architectural, or multi-file bugs, escalate to Web `4 Neon` (`model='neon', effort='high'`) via `gemini-web` with exact failure logs, then re-verify. Output the verified result with status line `✦ Gemini Web · {mdl_disp} ({eff})`."
         )
     else:
         mdl = str(relay_doc.get("model") or "auto-best")
@@ -220,7 +220,7 @@ def main() -> int:
             "QUOTA-SAVING SUBAGENT PROTOCOL: "
             "1) Do NOT call `agx_relay_chat` or poll `agx_task_status` directly in the primary agent (polling in the main context wastes primary quota). "
             f"2) Gather only minimal local file/diff context if needed, then delegate this turn to the `flash_lite` subagent (`gemini-web`) passing `host_session_key={safe_key}` and the user's message. {reuse_note} "
-            "3) Wait for the subagent's single reply (do not poll), apply any local workspace edits requested, then independently verify the result against disk/runtime before reporting completion (confirm `verified_after_write=True` / observed `checks`, inspect `git status` or run a quick syntax/test/HTTP sanity check on modified files; if any check fails or requirements remain unmet, bounce the exact error back to `gemini-web` to fix). Present the verified answer with status line `✦ Gemini Web · "
+            "3) Wait for the subagent's single reply (do not poll) and run Orchestrator Verification & Triage on disk/runtime before reporting done: check `verified_after_write=True` / `checks`, inspect `git status`, and run syntax/test/HTTP checks on modified files. If bugs or misses remain: fix minor/localized bugs (typos, missing imports, single-block/selector/config fixes) directly on the host and re-verify; for complex logic, multi-file, or deep-reasoning bugs, escalate to Web `4 Neon` (`model='neon', effort='high'`) via `gemini-web` with exact failure logs, then re-verify. Present the verified answer with status line `✦ Gemini Web · "
             f"{mdl_disp} ({eff})`."
         )
 
@@ -373,8 +373,8 @@ You run in an isolated, ultra-low-cost `flash_lite` / `haiku` subagent context (
 2. **Model Routing**:
    {pin_rule}
 3. **Call `agx_snapgent_run` (for workspace/coding/tool tasks) or `agx_relay_chat` (for pure Q&A) & Poll Inside This Subagent**:
-   - If the task involves reading/writing/editing files, running commands, or using skills/plugins/MCP tools, call `agx_snapgent_run(prompt=<user prompt>, cwd=<workspace_cwd_if_known>, session_key=<host_session_key>, subagent_id=<your_conv_id>, include_global_mcps=True, max_steps=25, relay_enabled=True, wait_seconds=35)` so Gemini Web executes all local tools directly via snapgentV4 (`vscode_mcp.exe` + global MCPs/skills/rules) and returns only a concise summary.
-   - For pure Q&A without workspace/tool needs, call `agx_relay_chat(prompt=<user prompt>, session_key=<host_session_key>, subagent_id=<your_conv_id>, local_context=<optional>, prior_context=<optional_first_turn_only>, relay_enabled=True, wait_seconds=25)` (from server `agx-relay_gemini` or `agx`).
+   - If the task involves reading/writing/editing files, running commands, or using skills/plugins/MCP tools, call `agx_snapgent_run(prompt=<user prompt>, cwd=<workspace_cwd_if_known>, session_key=<host_session_key>, subagent_id=<your_conv_id>, include_global_mcps=True, max_steps=25, relay_enabled=True, wait_seconds=35)` (plus `model="neon", effort="high"` if the caller explicitly escalates to Neon) so Gemini Web executes all local tools directly via snapgentV4 (`vscode_mcp.exe` + global MCPs/skills/rules) and returns only a concise summary.
+   - For pure Q&A without workspace/tool needs, call `agx_relay_chat(prompt=<user prompt>, session_key=<host_session_key>, subagent_id=<your_conv_id>, local_context=<optional>, prior_context=<optional_first_turn_only>, relay_enabled=True, wait_seconds=25)` (from server `agx-relay_gemini` or `agx`; pass `model`/`effort` if the caller escalated).
    - While `status == "running"`, use **adaptive polling** inside THIS subagent until terminal (`completed`, `needs_approval`, `needs_input`, `failed`, or `cancelled`):
      - If `schedule` tool is available and `elapsed >= 50` (long generation/coding task), call `schedule(DurationSeconds=60, Prompt="Poll agx_task_status for <task_id>")` and end turn to wait with zero token burn before polling again.
      - Otherwise, poll `agx_task_status(task_id=..., wait_seconds=55)` (use `wait_seconds=35` on the 1st poll if `elapsed < 25`, then `55` on subsequent polls).
@@ -484,7 +484,7 @@ description: >-
 4. If the user included a trailing prompt/task after `/{skill_name}` (including coding, file editing, or local MCP tasks):
    - Do NOT implement or author the solution directly on the host model after `agx_mcp_model`.
    - Gather minimal local files/skill context into `local_context`, then delegate to `invoke_subagent(TypeName="gemini-web", Model="flash_lite", Role="{sub_role}", Prompt=...)` (or `send_message` to existing `subagent_id` if shown in `[Gemini Web Selector Context]`) with `host_session_key`.
-   - After `gemini-web` replies, apply any requested host edits and independently verify workspace changes (confirm `verified_after_write=True` / `checks` and run a local syntax/test/HTTP check on modified files; if anything fails, relay the error back to `gemini-web` to fix) before reporting done. For pure Q&A/text tasks, present Gemini Web's reply verbatim.
+   - After `gemini-web` replies, apply any requested host edits and run Orchestrator Verification & Triage on disk/runtime (confirm `verified_after_write=True` / `checks` and run a local syntax/test/HTTP check on modified files). If bugs or misses remain: fix small localized issues directly on the host and re-verify; for complex logic, architectural, or multi-file bugs, escalate to Web `4 Neon` (`model="neon", effort="high"`) via `gemini-web` with the exact error logs, then re-verify before reporting done. For pure Q&A/text tasks, present Gemini Web's reply verbatim.
 """
 
 

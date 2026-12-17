@@ -33,6 +33,8 @@ _GLOBAL_MCP_CANDIDATES = (
     Path.home() / ".gemini" / "antigravity" / "mcp_config.json",
     Path.home() / ".gemini" / "settings.json",
     Path.home() / ".claude.json",
+    Path.home() / ".cursor" / "mcp.json",
+    Path.home() / ".codeium" / "windsurf" / "mcp_config.json",
 )
 _PLUGINS_DIR_CANDIDATES = (
     Path.home() / ".gemini" / "config" / "plugins",
@@ -42,6 +44,8 @@ _GLOBAL_RULES_CANDIDATES = (
     Path.home() / ".gemini" / "config" / "AGENTS.md",
     Path.home() / ".gemini" / "GEMINI.md",
     Path.home() / ".claude" / "CLAUDE.md",
+    Path.home() / ".config" / "opencode" / "AGENTS.md",
+    Path.home() / ".codex" / "AGENTS.md",
 )
 _GLOBAL_SKILLS_CANDIDATES = (
     Path.home() / ".gemini" / "config" / "skills",
@@ -750,6 +754,17 @@ def _parse_tool_calls(text: str) -> tuple[list[dict[str, Any]], list[str]]:
     return calls, errors
 
 
+def _describe_fs_roots() -> str:
+    """Return available host filesystem root summary portably across Windows drives and POSIX."""
+    if sys.platform == "win32":
+        import string
+
+        drives = [f"{d}:/" for d in string.ascii_uppercase if os.path.exists(f"{d}:\\")]
+        if drives:
+            return ", ".join(f"`{d}`" for d in drives) + " disk reads enabled via `read_file`/`list_dir`"
+    return "`/` filesystem reads enabled via `read_file`/`list_dir`"
+
+
 def _build_initial_prompt(
     user_prompt: str,
     cwd: str,
@@ -757,7 +772,7 @@ def _build_initial_prompt(
     global_ctx: str,
 ) -> str:
     return (
-        f"Local workspace (`cwd`): `{cwd}` (`C:/` and `D:/` disk reads enabled via `read_file`/`list_dir`).\n"
+        f"Local workspace (`cwd`): `{cwd}` ({_describe_fs_roots()}).\n"
         "Run local tools using fenced ```json blocks (one or more per turn, **at most ONE large file per turn** so output never truncates):\n"
         "```json\n"
         '{"command": "exact_tool_name", "params": {"key": "value"}}\n'

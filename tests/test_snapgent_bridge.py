@@ -99,6 +99,51 @@ class TestSnapgentBridge(unittest.TestCase):
         })
         self.assertEqual(paths, ["a.py", "b.py", "c.js"])
 
+    def test_universal_harness_installers_and_mcp_instructions(self) -> None:
+        import mcp_relay_agent as mra
+        import mcp_server as ms
+
+        init_resp = ms._handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        instr = init_resp["result"]["instructions"]
+        self.assertIn("agx_mcp_model", instr)
+        self.assertIn("relay_enabled=True", instr)
+        self.assertIn("Orchestrator Verification & Triage", instr)
+
+        fake_state = {
+            "logged_in": True,
+            "available_models": [
+                {"id": "e6fa609c3fa255c0", "title": "Neon", "description": "4 Neon", "mode_category": "MODE_CATEGORY_PRO"},
+                {"id": "56fdd199312815e2", "title": "Hydrogen", "description": "4 Hydrogen", "mode_category": "MODE_CATEGORY_FAST"},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            oc_files = mra.install_opencode_relay(opencode_dir=t / "opencode", state=fake_state)
+            self.assertTrue((t / "opencode" / "plugins" / "agx-relay.ts").is_file())
+            self.assertTrue((t / "opencode" / "commands" / "gemini-web-neon.md").is_file())
+            self.assertTrue((t / "opencode" / "commands" / "gemini-web-hydrogen.md").is_file())
+            self.assertTrue((t / "opencode" / "commands" / "gemini-web-auto.md").is_file())
+            self.assertTrue((t / "opencode" / "commands" / "gemini-web-off.md").is_file())
+            self.assertIn("mcp", json.loads((t / "opencode" / "opencode.json").read_text(encoding="utf-8")))
+            self.assertGreaterEqual(len(oc_files), 6)
+
+            mra.install_cursor_relay(cursor_dir=t / "cursor", state=fake_state)
+            self.assertTrue((t / "cursor" / "rules" / "agx-relay.mdc").is_file())
+            self.assertIn("agx", json.loads((t / "cursor" / "mcp.json").read_text(encoding="utf-8"))["mcpServers"])
+
+            mra.install_codex_relay(codex_dir=t / "codex", state=fake_state)
+            self.assertTrue((t / "codex" / "prompts" / "gemini-web-neon.md").is_file())
+            self.assertIn("[mcp_servers.agx]", (t / "codex" / "config.toml").read_text(encoding="utf-8"))
+
+            gm_files = mra.install_gemini_cli_relay(gemini_dir=t / "gemini")
+            self.assertEqual(len(gm_files), 1)
+            self.assertIn("agx", json.loads((t / "gemini" / "settings.json").read_text(encoding="utf-8"))["mcpServers"])
+
+            ws_files = mra.install_windsurf_relay(windsurf_dir=t / "windsurf")
+            self.assertEqual(len(ws_files), 1)
+            self.assertIn("agx", json.loads((t / "windsurf" / "mcp_config.json").read_text(encoding="utf-8"))["mcpServers"])
+
+
 
 if __name__ == "__main__":
     unittest.main()

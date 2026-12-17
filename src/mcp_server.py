@@ -463,6 +463,22 @@ def _cleanup_expired_tasks() -> None:
             continue
 
 
+def _resolve_real_python_and_env(base_env: dict[str, str] | None = None) -> tuple[str, dict[str, str]]:
+    """Prefer real interpreter over Windows uv/venv stub while preserving venv site-packages on PYTHONPATH."""
+    env = dict(os.environ if base_env is None else base_env)
+    env["AGX_HOME"] = str(ga.BASE_DIR)
+    py_exe = sys.executable
+    if sys.platform == "win32":
+        base_exe = str(getattr(sys, "_base_executable", "") or "").strip()
+        if base_exe and os.path.isfile(base_exe) and os.path.normcase(base_exe) != os.path.normcase(py_exe):
+            site_pkgs = Path(sys.prefix) / "Lib" / "site-packages"
+            if site_pkgs.is_dir():
+                old_pp = env.get("PYTHONPATH", "").strip()
+                env["PYTHONPATH"] = f"{site_pkgs}{os.pathsep}{old_pp}" if old_pp else str(site_pkgs)
+            py_exe = base_exe
+    return py_exe, env
+
+
 def _spawn_detached_worker(task_id: str, worker_token: str) -> int:
     """脱离当前进程组启动独立后台 Worker，不受父 stdio 进程组退出影响。"""
     script_path = ga.get_self_entrypoint_path()
@@ -472,12 +488,11 @@ def _spawn_detached_worker(task_id: str, worker_token: str) -> int:
         os.chmod(log_p, 0o600)
     except OSError:
         pass
-    env = dict(os.environ)
-    env["AGX_HOME"] = str(ga.BASE_DIR)
+    py_exe, env = _resolve_real_python_and_env()
     if sys.platform == "win32":
         with os.fdopen(log_fd, "wb") as log_fh:
             proc = subprocess.Popen(
-                [sys.executable, str(script_path), "_mcp-worker", task_id, worker_token],
+                [py_exe, str(script_path), "_mcp-worker", task_id, worker_token],
                 stdin=subprocess.DEVNULL,
                 stdout=log_fh,
                 stderr=log_fh,
@@ -489,7 +504,7 @@ def _spawn_detached_worker(task_id: str, worker_token: str) -> int:
             return int(proc.pid)
     try:
         proc = subprocess.Popen(
-            [sys.executable, str(script_path), "_mcp-worker", task_id, worker_token],
+            [py_exe, str(script_path), "_mcp-worker", task_id, worker_token],
             stdin=subprocess.DEVNULL,
             stdout=log_fd,
             stderr=log_fd,
@@ -1523,10 +1538,11 @@ def _tool_mcp_model(args: dict[str, Any]) -> dict[str, Any]:
     except ValueError:
         eff_display = eff_model
 
-    return {
+    relay_on = bool(rel.get("relay_enabled"))
+    res_obj: dict[str, Any] = {
         "logged_in": bool(state.get("logged_in")),
         "session_key": rel["session_key"],
-        "relay_enabled": bool(rel.get("relay_enabled")),
+        "relay_enabled": relay_on,
         "active_model": eff_model,
         "active_model_display": eff_display,
         "active_effort": eff_effort,
@@ -1539,6 +1555,13 @@ def _tool_mcp_model(args: dict[str, Any]) -> dict[str, Any]:
         "selectable_efforts": ["auto", "low", "medium", "high", "max"],
         "selectable_feature_modes": ["auto", *ga.FEATURE_MODE_MAP.keys()],
     }
+    if relay_on:
+        res_obj["protocol_hint"] = (
+            f"Sticky relay active for session_key='{rel['session_key']}': keep forwarding follow-up user turns "
+            "via agx_snapgent_run (for file/command/MCP tasks) or agx_relay_chat (for Q&A), run Orchestrator "
+            "Verification & Triage on disk/runtime before reporting done, until relay_enabled=false."
+        )
+    return res_obj
 
 
 def _tool_relay_chat(args: dict[str, Any]) -> dict[str, Any]:
@@ -2009,7 +2032,7 @@ def _handle_jsonrpc_message(msg: dict[str, Any], *, readonly: bool = False) -> d
     if method == "initialize":
         client_ver = str(params.get("protocolVersion") or "").strip()
         chosen_ver = client_ver if client_ver in SUPPORTED_PROTOCOL_VERSIONS else SUPPORTED_PROTOCOL_VERSIONS[0]
-        mode_note = i18n.tr("（当前会话受限于 readonly 只读安全策略）") if readonly else ""
+        mode_note = i18n.tr(" (readonly security policy active for this session)") if readonly else ""
         return {
             "jsonrpc": "2.0",
             "id": msg_id,
@@ -2017,10 +2040,14 @@ def _handle_jsonrpc_message(msg: dict[str, Any], *, readonly: bool = False) -> d
                 "protocolVersion": chosen_ver,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-                "instructions": i18n.tr(
-                    f"通过 agx MCP 调用本机已登录的 Gemini 网页版 Agent/云端容器{mode_note}。"
-                    "长任务请用 agx_task_start + agx_task_status 异步轮询；"
-                    "若状态返回 needs_approval（154 操作确认卡），必须先向用户展示风险与命令原文并取得同意后再调 agx_task_reply(user_confirmed=true)。"
+                "instructions": (
+                    f"agx MCP connects any AI harness to your authenticated Gemini Web models{mode_note}. "
+                    "1) Use `agx_mcp_model(session_key=..., model=..., relay_enabled=True)` to enable/switch Gemini Web relay. "
+                    "Once `relay_enabled=True` for a `session_key`, KEEP forwarding ALL subsequent turns in that conversation "
+                    "to `agx_snapgent_run` (workspace/code/command/MCP tasks) or `agx_relay_chat` (pure Q&A) until the user turns it off (`relay_enabled=False` / `/gemini-web-off`). "
+                    "2) Poll long tasks via `agx_task_status(task_id=..., wait_seconds=55)`. "
+                    "3) Run Orchestrator Verification & Triage on disk/runtime before reporting completion; fix minor localized issues on host or escalate complex bugs to `model='neon', effort='high'`. "
+                    "4) If `needs_approval` is returned, show exact details and get user consent before `agx_task_reply(user_confirmed=true)`."
                 ),
             },
         }
@@ -2134,10 +2161,9 @@ def _gw_run(*args: str) -> None:
     kw: dict[str, Any] = {}
     if sys.platform == "win32":
         kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-    env = dict(os.environ)
-    env["AGX_HOME"] = str(ga.BASE_DIR)
+    py_exe, env = _resolve_real_python_and_env()
     subprocess.run(
-        [sys.executable, str(ga.get_self_entrypoint_path()), "gateway", *args],
+        [py_exe, str(ga.get_self_entrypoint_path()), "gateway", *args],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         timeout=60, env=env, **kw,
     )

@@ -779,6 +779,241 @@ export { AgxRelayOpenCodePlugin }
 '''
 
 
+def _real_py_cmd() -> str:
+    """Resolve real Python executable (avoids Windows uv/venv stub job-object issues)."""
+    if sys.platform == "win32":
+        base_exe = str(getattr(sys, "_base_executable", "") or "").strip()
+        if base_exe and os.path.isfile(base_exe):
+            return base_exe
+        return sys.executable
+    return shutil.which("python3") or sys.executable
+
+
+def _resolve_agx_mcp_argv() -> list[str]:
+    """Return `[command, *args]` to run `agx mcp-serve` reliably on the current OS."""
+    if sys.platform == "win32":
+        return [_real_py_cmd(), "-B", str(ga.get_self_entrypoint_path()), "mcp-serve"]
+    agx_exe = shutil.which("agx") or str(Path.home() / ".local" / "bin" / "agx")
+    return [agx_exe, "mcp-serve"]
+
+
+def _merge_json_mcp_server(cfg_path: Path, server_name: str, entry: dict[str, Any]) -> bool:
+    """Idempotently register `mcpServers.<server_name>` in a JSON config file without clobbering existing servers."""
+    data: dict[str, Any] = {}
+    if cfg_path.exists():
+        raw = cfg_path.read_text(encoding="utf-8-sig").strip()
+        if raw:
+            loaded = json.loads(raw)
+            if not isinstance(loaded, dict):
+                raise ValueError(f"{cfg_path} top-level value is not a JSON object; aborted write.")
+            data = loaded
+    mcp_servers = data.get("mcpServers")
+    if isinstance(mcp_servers, dict) and server_name in mcp_servers:
+        return False
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    if cfg_path.exists():
+        mb._backup_file_0600(cfg_path, skip_if_exists=True)
+    if not isinstance(mcp_servers, dict):
+        mcp_servers = {}
+        data["mcpServers"] = mcp_servers
+    mcp_servers[server_name] = entry
+    mb._atomic_write_user_config(cfg_path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", mode=0o600, enforce_mode=False)
+    return True
+
+
+def _build_generic_one_click_cmd_md(preset: dict[str, str], *, harness_label: str, fallback_key: str) -> str:
+    clean_desc = _sanitize_single_line(i18n.tr(preset["short_desc"]))
+    clean_menu = _sanitize_single_line(preset["menu_label"])
+    return (
+        "---\n"
+        f"description: {json.dumps(clean_desc, ensure_ascii=False)}\n"
+        "---\n\n"
+        f"You are running inside {harness_label}. The agx MCP server (`agx`, tools `agx_*`) is the sticky Gemini Web relay.\n\n"
+        f"1. Determine `session_key`: use your active session/conversation id if available, otherwise `{fallback_key}`.\n"
+        "2. Call MCP tool `agx_mcp_model` with:\n"
+        f"   `session_key=<session_key>, model={json.dumps(preset['model_arg'])}, effort={json.dumps(preset['effort'])}, relay_enabled=true`\n"
+        "3. If no trailing task was provided, reply with one line:\n"
+        f"   `Switched to {clean_menu} — sticky agx relay active for this conversation until /gemini-web-off.`\n"
+        "4. If a task was provided (and on ALL subsequent messages in this conversation until `/gemini-web-off`):\n"
+        "   - Do NOT implement or answer directly on the host model.\n"
+        "   - Workspace/code/command/MCP task -> call `agx_snapgent_run(prompt=<task>, cwd=<workspace>, session_key=<session_key>, include_global_mcps=true, max_steps=25, wait_seconds=35)`.\n"
+        "   - Pure Q&A -> call `agx_relay_chat(prompt=<task>, session_key=<session_key>, wait_seconds=55)`.\n"
+        "   - Poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal.\n"
+        "   - Orchestrator Verification & Triage: verify `verified_after_write=True` / `checks` and run a local syntax/test/HTTP check on modified files. Fix small localized issues on host and re-verify; escalate complex logic or multi-file bugs to Web `4 Neon` (`model=\"neon\", effort=\"high\"`) and re-verify.\n"
+    )
+
+
+def _build_generic_off_cmd_md(*, fallback_key: str) -> str:
+    return (
+        "---\n"
+        'description: "Disable the agx Gemini Web sticky relay for this session and return to the host model."\n'
+        "---\n\n"
+        f"Determine `session_key` (same id used to enable the relay, or `{fallback_key}`), call MCP tool `agx_mcp_model(session_key=<session_key>, relay_enabled=false)`, and reply:\n"
+        "`Switched back to host model — agx relay off for this session.`\n"
+    )
+
+
+_CURSOR_STICKY_RULE_MDC = """---
+description: Sticky Gemini Web relay and Orchestrator Verification protocol when /gemini-web-* is active in this chat
+alwaysApply: true
+---
+
+If `/gemini-web-*` (or `agx_mcp_model(relay_enabled=true)`) was activated in this conversation and `/gemini-web-off` has NOT been invoked:
+1. Forward EVERY follow-up user turn in this chat via the `agx` MCP server (`agx_snapgent_run` for code/file/command/MCP tasks, `agx_relay_chat` for Q&A) using the same `session_key`, polling `agx_task_status(task_id=..., wait_seconds=55)` until terminal.
+2. Before presenting completion, run Orchestrator Verification & Triage on disk/runtime (`verified_after_write=True` / `checks` + local syntax/test/HTTP check): fix minor localized bugs on host or escalate complex failures to `model="neon", effort="high"`.
+"""
+
+_CODEX_MCP_BEGIN = "# --- agx-mcp-begin ---"
+_CODEX_MCP_END = "# --- agx-mcp-end ---"
+
+
+def _ensure_codex_mcp_server(codex_dir: Path | None = None, *, remove: bool = False) -> bool:
+    c_dir = codex_dir or Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+    cfg_path = c_dir / "config.toml"
+    existing = cfg_path.read_text(encoding="utf-8") if cfg_path.exists() else ""
+    pat = re.compile(re.escape(_CODEX_MCP_BEGIN) + r".*?" + re.escape(_CODEX_MCP_END) + r"\n?", flags=re.DOTALL)
+    cleaned = pat.sub("", existing)
+
+    if remove:
+        if cleaned == existing:
+            return False
+        mb._backup_file_0600(cfg_path, skip_if_exists=True)
+        mb._atomic_write_user_config(cfg_path, cleaned.rstrip() + "\n", mode=0o600, enforce_mode=False)
+        return True
+
+    if "[mcp_servers.agx]" in cleaned:
+        return False
+    argv = _resolve_agx_mcp_argv()
+    cmd_json = json.dumps(argv[0])
+    args_json = json.dumps(argv[1:])
+    block = (
+        f"\n{_CODEX_MCP_BEGIN}\n"
+        "[mcp_servers.agx]\n"
+        f"command = {cmd_json}\n"
+        f"args = {args_json}\n"
+        "startup_timeout_sec = 30\n"
+        f"{_CODEX_MCP_END}\n"
+    )
+    if cfg_path.exists():
+        mb._backup_file_0600(cfg_path, skip_if_exists=True)
+    else:
+        c_dir.mkdir(parents=True, exist_ok=True)
+    mb._atomic_write_user_config(cfg_path, cleaned.rstrip() + block, mode=0o600, enforce_mode=False)
+    return True
+
+
+def install_cursor_relay(*, cursor_dir: Path | None = None, state: dict[str, Any] | None = None) -> list[Path]:
+    """Install Cursor `~/.cursor/commands/gemini-web*.md`, sticky rule, and `mcpServers.agx`."""
+    cur_dir = cursor_dir or (Path.home() / ".cursor")
+    cmds_dir = cur_dir / "commands"
+    rules_dir = cur_dir / "rules"
+    cmds_dir.mkdir(parents=True, exist_ok=True)
+    rules_dir.mkdir(parents=True, exist_ok=True)
+
+    st = _load_effective_relay_state(state)
+    presets = build_account_relay_presets(st)
+    written: list[Path] = []
+    for p in presets:
+        cp = cmds_dir / f"gemini-web-{p['slug']}.md"
+        cp.write_text(_build_generic_one_click_cmd_md(p, harness_label="Cursor", fallback_key="<workspace>-cursor"), encoding="utf-8")
+        written.append(cp)
+    auto_preset = {
+        "slug": "auto",
+        "model_arg": "auto",
+        "effort": "high",
+        "menu_label": "Gemini Web · Auto (Flash Lite)",
+        "short_desc": "Gemini Web · Auto (Flash Lite) — switch this session to the agx relay.",
+    }
+    ap_path = cmds_dir / "gemini-web-auto.md"
+    ap_path.write_text(_build_generic_one_click_cmd_md(auto_preset, harness_label="Cursor", fallback_key="<workspace>-cursor"), encoding="utf-8")
+    written.append(ap_path)
+    off_p = cmds_dir / "gemini-web-off.md"
+    off_p.write_text(_build_generic_off_cmd_md(fallback_key="<workspace>-cursor"), encoding="utf-8")
+    written.append(off_p)
+    rule_p = rules_dir / "agx-relay.mdc"
+    rule_p.write_text(_CURSOR_STICKY_RULE_MDC, encoding="utf-8")
+    written.append(rule_p)
+
+    argv = _resolve_agx_mcp_argv()
+    if _merge_json_mcp_server(cur_dir / "mcp.json", "agx", {"command": argv[0], "args": argv[1:]}):
+        written.append(cur_dir / "mcp.json")
+    return written
+
+
+def uninstall_cursor_relay(*, cursor_dir: Path | None = None) -> list[Path]:
+    cur_dir = cursor_dir or (Path.home() / ".cursor")
+    removed: list[Path] = []
+    for p in (cur_dir / "commands").glob("gemini-web*.md"):
+        if p.is_file():
+            p.unlink()
+            removed.append(p)
+    rule_p = cur_dir / "rules" / "agx-relay.mdc"
+    if rule_p.is_file():
+        rule_p.unlink()
+        removed.append(rule_p)
+    return removed
+
+
+def install_codex_relay(*, codex_dir: Path | None = None, state: dict[str, Any] | None = None) -> list[Path]:
+    """Install Codex CLI `~/.codex/prompts/gemini-web*.md` and `[mcp_servers.agx]` in `config.toml`."""
+    c_dir = codex_dir or Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+    prompts_dir = c_dir / "prompts"
+    prompts_dir.mkdir(parents=True, exist_ok=True)
+    st = _load_effective_relay_state(state)
+    presets = build_account_relay_presets(st)
+    written: list[Path] = []
+    for p in presets:
+        cp = prompts_dir / f"gemini-web-{p['slug']}.md"
+        cp.write_text(_build_generic_one_click_cmd_md(p, harness_label="Codex CLI", fallback_key="<workspace>-codex"), encoding="utf-8")
+        written.append(cp)
+    auto_preset = {
+        "slug": "auto",
+        "model_arg": "auto",
+        "effort": "high",
+        "menu_label": "Gemini Web · Auto (Flash Lite)",
+        "short_desc": "Gemini Web · Auto (Flash Lite) — switch this session to the agx relay.",
+    }
+    ap_path = prompts_dir / "gemini-web-auto.md"
+    ap_path.write_text(_build_generic_one_click_cmd_md(auto_preset, harness_label="Codex CLI", fallback_key="<workspace>-codex"), encoding="utf-8")
+    written.append(ap_path)
+    off_p = prompts_dir / "gemini-web-off.md"
+    off_p.write_text(_build_generic_off_cmd_md(fallback_key="<workspace>-codex"), encoding="utf-8")
+    written.append(off_p)
+    if _ensure_codex_mcp_server(c_dir, remove=False):
+        written.append(c_dir / "config.toml")
+    return written
+
+
+def uninstall_codex_relay(*, codex_dir: Path | None = None) -> list[Path]:
+    c_dir = codex_dir or Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+    removed: list[Path] = []
+    for p in (c_dir / "prompts").glob("gemini-web*.md"):
+        if p.is_file():
+            p.unlink()
+            removed.append(p)
+    if _ensure_codex_mcp_server(c_dir, remove=True):
+        removed.append(c_dir / "config.toml")
+    return removed
+
+
+def install_gemini_cli_relay(*, gemini_dir: Path | None = None) -> list[Path]:
+    g_dir = gemini_dir or (Path.home() / ".gemini")
+    settings_p = g_dir / "settings.json"
+    argv = _resolve_agx_mcp_argv()
+    if _merge_json_mcp_server(settings_p, "agx", {"command": argv[0], "args": argv[1:]}):
+        return [settings_p]
+    return []
+
+
+def install_windsurf_relay(*, windsurf_dir: Path | None = None) -> list[Path]:
+    w_dir = windsurf_dir or (Path.home() / ".codeium" / "windsurf")
+    cfg_p = w_dir / "mcp_config.json"
+    argv = _resolve_agx_mcp_argv()
+    if _merge_json_mcp_server(cfg_p, "agx", {"command": argv[0], "args": argv[1:]}):
+        return [cfg_p]
+    return []
+
+
 def _opencode_config_dir() -> Path:
     xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
     if xdg:
@@ -825,6 +1060,41 @@ def install_opencode_relay(
     off_p = cmds_dir / "gemini-web-off.md"
     off_p.write_text(_build_opencode_off_cmd_md(), encoding="utf-8")
     written.append(off_p)
+
+    # Ensure `mcp.agx` exists in opencode.json / opencode.jsonc so any OpenCode install has agx tools ready
+    oc_jsonc = oc_dir / "opencode.jsonc"
+    oc_json = oc_dir / "opencode.json"
+    has_agx_in_jsonc = False
+    if oc_jsonc.is_file():
+        try:
+            has_agx_in_jsonc = bool(re.search(r'"agx"\s*:\s*\{[^}]*"mcp-serve"', oc_jsonc.read_text(encoding="utf-8-sig"), re.DOTALL))
+        except OSError:
+            has_agx_in_jsonc = False
+    if not has_agx_in_jsonc:
+        try:
+            data: dict[str, Any] = {}
+            if oc_json.is_file():
+                raw = oc_json.read_text(encoding="utf-8-sig").strip()
+                if raw:
+                    loaded = json.loads(raw)
+                    if isinstance(loaded, dict):
+                        data = loaded
+            mcp_obj = data.get("mcp")
+            if not (isinstance(mcp_obj, dict) and "agx" in mcp_obj):
+                if oc_json.is_file():
+                    mb._backup_file_0600(oc_json, skip_if_exists=True)
+                if not isinstance(mcp_obj, dict):
+                    mcp_obj = {}
+                    data["mcp"] = mcp_obj
+                mcp_obj["agx"] = {
+                    "type": "local",
+                    "command": _resolve_agx_mcp_argv(),
+                    "enabled": True,
+                }
+                mb._atomic_write_user_config(oc_json, json.dumps(data, ensure_ascii=False, indent=2) + "\n", mode=0o600, enforce_mode=False)
+                written.append(oc_json)
+        except Exception:  # noqa: BLE001
+            pass
     return written
 
 
@@ -930,7 +1200,7 @@ def materialize_antigravity_plugin(
         encoding="utf-8",
     )
 
-    py_cmd = sys.executable if sys.platform == "win32" else "python3"
+    py_cmd = _real_py_cmd()
     if sys.platform == "win32":
         mcp_cfg = {
             "mcpServers": {
@@ -1148,7 +1418,7 @@ def _merge_claude_user_prompt_hook(settings_path: Path, hook_script_path: Path, 
     had_agx = len(filtered) != len(ups_list)
     mb._backup_file_0600(settings_path, skip_if_exists=had_agx)
     cmd_str = (
-        subprocess.list2cmdline([sys.executable, "-B", str(hook_script_path)])
+        subprocess.list2cmdline([_real_py_cmd(), "-B", str(hook_script_path)])
         if sys.platform == "win32"
         else f"python3 -B {ga.shlex.quote(str(hook_script_path))}"
     )
@@ -1244,8 +1514,8 @@ def install_claude_code_agents(
             if not isinstance(mcp_servers, dict):
                 mcp_servers = {}
                 data["mcpServers"] = mcp_servers
-            agx_exe = shutil.which("agx") or str(Path.home() / ".local" / "bin" / "agx")
-            mcp_servers["agx"] = {"command": agx_exe, "args": ["mcp-serve"]}
+            mcp_argv = _resolve_agx_mcp_argv()
+            mcp_servers["agx"] = {"command": mcp_argv[0], "args": mcp_argv[1:]}
             mb._atomic_write_user_config(cj, json.dumps(data, ensure_ascii=False, indent=2) + "\n", mode=0o600, enforce_mode=True)
             written.append(cj)
 
@@ -1318,17 +1588,66 @@ def _cmd_mcp_agent(args: argparse.Namespace) -> int:
                     return 1
                 print(pal.warn(f"• Claude Code: {exc}"))
 
-        if target in ("all", "opencode") or (target == "all" and _opencode_config_dir().is_dir()):
-            if target == "opencode" or _opencode_config_dir().is_dir():
-                try:
-                    oc_files = install_opencode_relay(state=state)
-                    print(pal.ok(f"✓ Installed OpenCode persistent relay plugin & slash commands ({len(oc_files)} files)"))
-                    ok_any = True
-                except Exception as exc:  # noqa: BLE001
-                    if target == "opencode":
-                        print(pal.error(f"OpenCode relay install failed: {exc}"), file=sys.stderr)
-                        return 1
-                    print(pal.warn(f"• OpenCode: {exc}"))
+        if target in ("all", "opencode") and (target == "opencode" or _opencode_config_dir().is_dir()):
+            try:
+                oc_files = install_opencode_relay(state=state)
+                print(pal.ok(f"✓ Installed OpenCode persistent relay plugin & slash commands ({len(oc_files)} files)"))
+                ok_any = True
+            except Exception as exc:  # noqa: BLE001
+                if target == "opencode":
+                    print(pal.error(f"OpenCode relay install failed: {exc}"), file=sys.stderr)
+                    return 1
+                print(pal.warn(f"• OpenCode: {exc}"))
+
+        codex_dir = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+        if target == "codex" or (target == "all" and codex_dir.is_dir()):
+            try:
+                cx_files = install_codex_relay(codex_dir=codex_dir, state=state)
+                print(pal.ok(f"✓ Installed Codex CLI prompts & `[mcp_servers.agx]` ({len(cx_files)} files)"))
+                ok_any = True
+            except Exception as exc:  # noqa: BLE001
+                if target == "codex":
+                    print(pal.error(f"Codex relay install failed: {exc}"), file=sys.stderr)
+                    return 1
+                print(pal.warn(f"• Codex: {exc}"))
+
+        cursor_dir = Path.home() / ".cursor"
+        if target == "cursor" or (target == "all" and cursor_dir.is_dir()):
+            try:
+                cr_files = install_cursor_relay(cursor_dir=cursor_dir, state=state)
+                print(pal.ok(f"✓ Installed Cursor commands, sticky rule & `mcpServers.agx` ({len(cr_files)} files)"))
+                ok_any = True
+            except Exception as exc:  # noqa: BLE001
+                if target == "cursor":
+                    print(pal.error(f"Cursor relay install failed: {exc}"), file=sys.stderr)
+                    return 1
+                print(pal.warn(f"• Cursor: {exc}"))
+
+        gemini_settings = Path.home() / ".gemini" / "settings.json"
+        if target == "gemini" or (target == "all" and gemini_settings.is_file()):
+            try:
+                gm_files = install_gemini_cli_relay(gemini_dir=Path.home() / ".gemini")
+                if gm_files or target == "gemini":
+                    print(pal.ok(f"✓ Configured Gemini CLI `mcpServers.agx` ({len(gm_files)} updated)"))
+                ok_any = True
+            except Exception as exc:  # noqa: BLE001
+                if target == "gemini":
+                    print(pal.error(f"Gemini CLI install failed: {exc}"), file=sys.stderr)
+                    return 1
+                print(pal.warn(f"• Gemini CLI: {exc}"))
+
+        windsurf_dir = Path.home() / ".codeium" / "windsurf"
+        if target == "windsurf" or (target == "all" and windsurf_dir.is_dir()):
+            try:
+                ws_files = install_windsurf_relay(windsurf_dir=windsurf_dir)
+                if ws_files or target == "windsurf":
+                    print(pal.ok(f"✓ Configured Windsurf `mcpServers.agx` ({len(ws_files)} updated)"))
+                ok_any = True
+            except Exception as exc:  # noqa: BLE001
+                if target == "windsurf":
+                    print(pal.error(f"Windsurf install failed: {exc}"), file=sys.stderr)
+                    return 1
+                print(pal.warn(f"• Windsurf: {exc}"))
 
         print("")
         print(pal.header("使用方式（下拉直选当前账号网页模型 + 轻量 Subagent 极省配额转发）"))
@@ -1351,6 +1670,12 @@ def _cmd_mcp_agent(args: argparse.Namespace) -> int:
         if target in ("all", "opencode"):
             removed_oc = uninstall_opencode_relay()
             print(pal.ok(f"✓ Removed OpenCode `agx-relay` files ({len(removed_oc)})"))
+        if target in ("all", "codex"):
+            removed_cx = uninstall_codex_relay()
+            print(pal.ok(f"✓ Removed Codex `agx-relay` files ({len(removed_cx)})"))
+        if target in ("all", "cursor"):
+            removed_cr = uninstall_cursor_relay()
+            print(pal.ok(f"✓ Removed Cursor `agx-relay` files ({len(removed_cr)})"))
         return 0
 
     # status
@@ -1395,9 +1720,9 @@ def register_mcp_agent_subparser(
     )
     p_ma.add_argument(
         "--target",
-        choices=("all", "agy", "claude", "opencode"),
+        choices=("all", "agy", "claude", "opencode", "codex", "cursor", "gemini", "windsurf"),
         default="all",
-        help="目标宿主环境（默认 all 同时安装到 Antigravity、Claude Code 与 OpenCode）",
+        help="Target host harness (default: all auto-detected harnesses)",
     )
     p_ma.add_argument("--output", default="", help="配合 build 指定插件输出目录")
     p_ma.add_argument("--no-mcp-merge", action="store_true", help="安装 Claude Code Agent 时不修改 ~/.claude.json")

@@ -82,17 +82,18 @@ Useful flags:
 
 ---
 
-## Antigravity &amp; Claude Code Integration (`agx mcp-agent install`)
+## Multi-Harness Integration (`agx mcp-agent install`)
 
-Generate account-tailored `/gemini-web*` slash commands, lightweight `flash_lite` / `haiku` subagents, and `PreInvocation` / `UserPromptSubmit` hooks automatically:
+Generate account-tailored `/gemini-web*` slash commands, lightweight `flash_lite` / `haiku` subagents, sticky multi-turn relay hooks/plugins, and MCP registrations automatically across all detected harnesses (Antigravity, Claude Code, OpenCode, Codex CLI, Cursor, Gemini CLI, Windsurf):
 
 ```bash
 agx mcp-agent install
 ```
 
 - `/gemini-web`: Interactive model picker (`4 Carbon`, `4 Neon`, `4 Hydrogen`, `Auto`, `Off`).
-- `/gemini-web-neon <task>` / `/gemini-web-hydrogen <task>`: Delegates coding/file/MCP tasks to `agx_snapgent_run` (with `include_global_mcps=True`) and pure Q&amp;A to `agx_relay_chat`.
+- `/gemini-web-neon <task>` / `/gemini-web-hydrogen <task>`: Enables sticky Gemini Web relay for the conversation (`agx_snapgent_run` for coding/file/MCP tasks, `agx_relay_chat` for Q&amp;A), enforces post-write verification &amp; Host Orchestrator Triage, and keeps subsequent turns on Gemini Web automatically until `/gemini-web-off`.
 - `/gemini-web-off`: Disable relay forwarding and return directly to the host model.
+- **Auto-start / auto-stop gateway:** When any harness starts `agx mcp-serve`, the local Tri-Protocol Gateway starts automatically via PID leases and exits automatically once all connected harnesses close or are terminated.
 
 > **Windows Note for Antigravity:** If Antigravity's Windows sandbox denies non-elevated MCP writes to `%USERPROFILE%\.config\agx\.session_state.lock`, run Antigravity as Administrator or run `agx` commands directly from PowerShell.
 

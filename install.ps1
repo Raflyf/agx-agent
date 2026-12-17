@@ -67,7 +67,15 @@ New-Item -ItemType Directory -Force -Path $LocalBin | Out-Null
 New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
 
 $CmdShim = Join-Path $LocalBin "agx.cmd"
-$ShimBody = "@echo off`r`n`"$PyExe`" `"$BinPath`" %*`r`n"
+# Run the real interpreter, not the venv launcher stub: Chrome launched under the stub's job object
+# exits immediately (breaks `agx login --cdp-login`). The venv is only used for its site-packages.
+if (Test-Path $VenvPython) {
+    $SitePkgs = Join-Path $VenvDir "Lib\site-packages"
+    $RealPy = (& $SysPy.Exe @($SysPy.Prefix) -c "import sys; print(sys.executable)").Trim()
+    $ShimBody = "@echo off`r`nset `"PYTHONPATH=$SitePkgs;%PYTHONPATH%`"`r`n`"$RealPy`" `"$BinPath`" %*`r`n"
+} else {
+    $ShimBody = "@echo off`r`n`"$PyExe`" `"$BinPath`" %*`r`n"
+}
 Set-Content -Path $CmdShim -Value $ShimBody -Encoding Ascii
 
 if (-not $NoPathUpdate) {

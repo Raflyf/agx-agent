@@ -85,6 +85,20 @@ class TestSnapgentBridge(unittest.TestCase):
         )
         self.assertEqual(res["tools"][0]["name"], "query-docs")
 
+    def test_extract_modified_paths_and_tool_classification(self) -> None:
+        self.assertTrue(sb._is_write_tool("apply_edits"))
+        self.assertTrue(sb._is_write_tool("write_file"))
+        self.assertFalse(sb._is_write_tool("read_file"))
+        self.assertTrue(sb._is_verify_tool("run_checks"))
+        self.assertTrue(sb._is_verify_tool("browser_fetch"))
+        self.assertFalse(sb._is_verify_tool("write_file"))
+
+        paths = sb._extract_modified_paths({
+            "path": "a.py",
+            "edits": [{"path": "b.py"}, {"path": "a.py"}, {"path": "c.js"}],
+        })
+        self.assertEqual(paths, ["a.py", "b.py", "c.js"])
+
 
 if __name__ == "__main__":
     unittest.main()

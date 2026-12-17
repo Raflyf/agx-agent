@@ -55,6 +55,47 @@ _SKIP_PLUGINS = frozenset({"agx-relay", "tavily"})
 _TOOL_CALL_RE = re.compile(r"<<TOOL_CALL>>\s*(.*?)\s*<</TOOL_CALL>>", re.DOTALL)
 _FENCED_JSON_RE = re.compile(r"```json[ \t]*\r?\n(.*?)\r?\n```", re.DOTALL)
 _WRITE_TOOL_HINTS = ("write", "edit", "patch", "delete", "create", "apply", "rename", "move")
+_VERIFY_TOOL_HINTS = (
+    "run_command",
+    "run_tests",
+    "run_project_script",
+    "run_checks",
+    "ctx_execute",
+    "ctx_batch",
+    "browser_fetch",
+    "browser_evaluate",
+    "browser_extract",
+    "browser_screenshot",
+    "browser_observe",
+    "make_request",
+    "session_make_request",
+)
+
+
+def _is_write_tool(tool_name: str) -> bool:
+    low = (tool_name or "").lower()
+    return any(h in low for h in _WRITE_TOOL_HINTS)
+
+
+def _is_verify_tool(tool_name: str) -> bool:
+    low = (tool_name or "").lower()
+    return any(h in low for h in _VERIFY_TOOL_HINTS)
+
+
+def _extract_modified_paths(t_args: dict[str, Any]) -> list[str]:
+    paths: list[str] = []
+    for key in ("path", "file_path", "target", "destination"):
+        val = str(t_args.get(key) or "").strip()
+        if val and val not in paths:
+            paths.append(val)
+    edits = t_args.get("edits")
+    if isinstance(edits, list):
+        for item in edits:
+            if isinstance(item, dict):
+                val = str(item.get("path") or "").strip()
+                if val and val not in paths:
+                    paths.append(val)
+    return paths
 
 
 class McpStdioClient:
@@ -722,7 +763,9 @@ def _build_initial_prompt(
         '{"command": "exact_tool_name", "params": {"key": "value"}}\n'
         "```\n"
         "Use `{\"command\": \"list_commands\", \"params\": {\"server\": \"<name>\"}}` for exact parameter schemas when needed. "
-        "Do NOT dump full file contents in prose—edit/write/verify via tools, then return a concise verified summary.\n\n"
+        "Do NOT dump full file contents in prose—edit/write/verify via tools, then return a concise verified summary.\n"
+        "Verification contract before finishing: after your final edit/write, run objective checks via tools "
+        "(compile/syntax check, tests, HTTP/DOM check, or read-back) and report exact modified file paths, commands run, and observed pass/fail output.\n\n"
         f"Connected MCP servers:\n{tool_catalog}\n\n"
         + (f"Workspace notes:\n{global_ctx}\n\n" if global_ctx else "")
         + f"Task:\n{user_prompt}"
@@ -812,6 +855,9 @@ def run_snapgent_loop(
         model_actual = ""
         total_tool_calls = 0
         modified_files: list[str] = []
+        verification_checks: list[str] = []
+        verified_after_write = False
+        verification_reminded = False
         history_log: list[dict[str, Any]] = []
         final_text = ""
 
@@ -822,7 +868,7 @@ def run_snapgent_loop(
         )
         if cur_conv:
             next_prompt = (
-                f"Workspace (`cwd`): `{eff_cwd}`. Emit fenced ```json `command` blocks for local tools.\n\nTask:\n{prompt}"
+                f"Workspace (`cwd`): `{eff_cwd}`. Emit fenced ```json `command` blocks for local tools, verify any edits via tools before finishing, and include exact observed outputs.\n\nTask:\n{prompt}"
             )
 
         for step in range(1, max(1, int(max_steps)) + 1):
@@ -837,6 +883,8 @@ def run_snapgent_loop(
                     "steps": step - 1,
                     "tool_calls": total_tool_calls,
                     "modified_files": modified_files,
+                    "verified_after_write": verified_after_write,
+                    "verification_checks": verification_checks,
                     "text": final_text,
                     "errors": ["Cancelled"],
                 }
@@ -889,12 +937,24 @@ def run_snapgent_loop(
                     "steps": step,
                     "tool_calls": total_tool_calls,
                     "modified_files": modified_files,
+                    "verified_after_write": verified_after_write,
+                    "verification_checks": verification_checks,
                     "text": raw_text,
                     "errors": errs or ["Gemini turn failed"],
                 }
 
             calls, parse_errors = _parse_tool_calls(raw_text)
             if not calls and not parse_errors:
+                if modified_files and not verified_after_write and not verification_reminded and step < max(1, int(max_steps)):
+                    verification_reminded = True
+                    mod_list = ", ".join(modified_files[:10])
+                    next_prompt = (
+                        f"You modified files ({mod_list}), but no passing verification check ran after the last edit.\n"
+                        "Run objective verification now via fenced ```json `command` blocks "
+                        "(syntax/compile check, tests, HTTP/browser check, or read-back of modified files), "
+                        "then reply with the exact observed command outputs and verified status."
+                    )
+                    continue
                 return {
                     "ok": True,
                     "cancelled": False,
@@ -906,6 +966,8 @@ def run_snapgent_loop(
                     "steps": step,
                     "tool_calls": total_tool_calls,
                     "modified_files": modified_files,
+                    "verified_after_write": verified_after_write,
+                    "verification_checks": verification_checks,
                     "history": history_log,
                     "text": raw_text,
                     "errors": [],
@@ -975,10 +1037,14 @@ def run_snapgent_loop(
                 except Exception as exc:  # noqa: BLE001
                     ok_call, out_txt = False, f"Tool execution error: {exc}"
 
-                if ok_call and any(h in real_tool.lower() for h in _WRITE_TOOL_HINTS):
-                    p_arg = str(t_args.get("path") or t_args.get("file_path") or t_args.get("target") or "").strip()
-                    if p_arg and p_arg not in modified_files:
-                        modified_files.append(p_arg)
+                if ok_call and _is_write_tool(real_tool):
+                    verified_after_write = False
+                    for p_arg in _extract_modified_paths(t_args):
+                        if p_arg not in modified_files:
+                            modified_files.append(p_arg)
+                elif _is_verify_tool(real_tool):
+                    verification_checks.append(f"{t_key}:{'OK' if ok_call else 'FAIL'}")
+                    verified_after_write = bool(ok_call)
 
                 if len(out_txt) > 12000:
                     out_txt = out_txt[:12000] + "\n... (truncated)"
@@ -1007,6 +1073,8 @@ def run_snapgent_loop(
             "steps": max_steps,
             "tool_calls": total_tool_calls,
             "modified_files": modified_files,
+            "verified_after_write": verified_after_write,
+            "verification_checks": verification_checks,
             "history": history_log,
             "text": final_text + f"\n\n[agx-snapgent: reached max_steps={max_steps}]",
             "errors": [],

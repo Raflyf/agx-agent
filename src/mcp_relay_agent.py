@@ -201,7 +201,7 @@ def main() -> int:
             "QUOTA-SAVING SUBAGENT PROTOCOL: "
             "1) Do NOT call `agx_relay_chat` or poll `agx_task_status` directly in the primary conversation. "
             f"2) Gather only minimal local file/diff context if needed, then delegate this turn to the lightweight Haiku subagent `gemini-web` (via the Task / Agent subagent tool) passing `host_session_key={safe_key}` and the user's message. "
-            f"3) Apply any local file edits requested by Gemini Web's reply, and output Gemini Web's answer directly with status line `✦ Gemini Web · {mdl_disp} ({eff})`."
+            f"3) Apply any local file edits requested by Gemini Web's reply, verify any workspace changes independently (check modified files, run syntax/test/HTTP checks, and confirm evidence from `verified_after_write=True` / `checks`—if a check fails or evidence is missing, relay the exact failure back to `gemini-web` to fix), and output the verified answer with status line `✦ Gemini Web · {mdl_disp} ({eff})`."
         )
     else:
         mdl = str(relay_doc.get("model") or "auto-best")
@@ -220,7 +220,7 @@ def main() -> int:
             "QUOTA-SAVING SUBAGENT PROTOCOL: "
             "1) Do NOT call `agx_relay_chat` or poll `agx_task_status` directly in the primary agent (polling in the main context wastes primary quota). "
             f"2) Gather only minimal local file/diff context if needed, then delegate this turn to the `flash_lite` subagent (`gemini-web`) passing `host_session_key={safe_key}` and the user's message. {reuse_note} "
-            "3) Wait for the subagent's single reply (do not poll), apply any local workspace file edits or verification commands requested, and present Gemini Web's answer directly with status line `✦ Gemini Web · "
+            "3) Wait for the subagent's single reply (do not poll), apply any local workspace edits requested, then independently verify the result against disk/runtime before reporting completion (confirm `verified_after_write=True` / observed `checks`, inspect `git status` or run a quick syntax/test/HTTP sanity check on modified files; if any check fails or requirements remain unmet, bounce the exact error back to `gemini-web` to fix). Present the verified answer with status line `✦ Gemini Web · "
             f"{mdl_disp} ({eff})`."
         )
 
@@ -380,7 +380,7 @@ You run in an isolated, ultra-low-cost `flash_lite` / `haiku` subagent context (
      - Otherwise, poll `agx_task_status(task_id=..., wait_seconds=55)` (use `wait_seconds=35` on the 1st poll if `elapsed < 25`, then `55` on subsequent polls).
    - If `status == "needs_approval"` (154 sandbox confirmation card) or `"needs_input"` (151 questionnaire), immediately return the exact card details and options to the Main Agent / user without auto-approving.
 4. **Verbatim Return**:
-   - Return Gemini Web's complete response (`display_text`), along with `active_model` / `model`, `conversation_id` (`c_...`), and any requested local file edits, concisely and verbatim without substituting your own answer.
+   - Return Gemini Web's complete response (`display_text`), preserving any `[snapgent steps=..., verified_after_write=..., checks=..., modified_files=...]` header, along with `active_model` / `model`, `conversation_id` (`c_...`), and any requested local file edits, concisely and verbatim without substituting your own answer.
 """
 
 
@@ -481,7 +481,10 @@ description: >-
 2. Call MCP tool `agx_mcp_model(session_key=<host_session_key>, model="{preset['model_arg']}", effort="{preset['effort']}", relay_enabled=True)` (from server `agx-relay_gemini` or `agx`).
 3. If the user only ran `/{skill_name}` with no trailing prompt, reply in one concise line:
    `{confirm_msg}`
-4. If the user included a trailing prompt after `/{skill_name}`, immediately delegate that prompt to `invoke_subagent(TypeName="gemini-web", Model="flash_lite", Role="{sub_role}", Prompt=...)` (or `send_message` to existing `subagent_id` if shown in `[Gemini Web Selector Context]`) with `host_session_key`, and present Gemini Web's reply verbatim.
+4. If the user included a trailing prompt/task after `/{skill_name}` (including coding, file editing, or local MCP tasks):
+   - Do NOT implement or author the solution directly on the host model after `agx_mcp_model`.
+   - Gather minimal local files/skill context into `local_context`, then delegate to `invoke_subagent(TypeName="gemini-web", Model="flash_lite", Role="{sub_role}", Prompt=...)` (or `send_message` to existing `subagent_id` if shown in `[Gemini Web Selector Context]`) with `host_session_key`.
+   - After `gemini-web` replies, apply any requested host edits and independently verify workspace changes (confirm `verified_after_write=True` / `checks` and run a local syntax/test/HTTP check on modified files; if anything fails, relay the error back to `gemini-web` to fix) before reporting done. For pure Q&A/text tasks, present Gemini Web's reply verbatim.
 """
 
 
@@ -784,7 +787,16 @@ def install_antigravity_plugin(plugin_dir: Path, *, state: dict[str, Any] | None
     )
     if ins_proc.returncode != 0:
         detail = (ins_proc.stderr or ins_proc.stdout or "").strip()
-        return False, i18n.tr(f"`agy plugin install` 失败: {detail}")
+        # Windows: if Antigravity holds files inside ~/.gemini/config/plugins/<name>, copy in-place instead of leaving the plugin directory half-moved.
+        fallback_dst = Path.home() / ".gemini" / "config" / "plugins" / PLUGIN_NAME
+        if sys.platform == "win32" and ("used by another process" in detail or "being used" in detail):
+            try:
+                fallback_dst.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(plugin_dir, fallback_dst, dirs_exist_ok=True)
+            except OSError as cp_exc:
+                return False, i18n.tr(f"`agy plugin install` 失败: {detail} (in-place fallback error: {cp_exc})")
+        else:
+            return False, i18n.tr(f"`agy plugin install` 失败: {detail}")
 
     subprocess.run(
         [agy_bin, "plugin", "enable", PLUGIN_NAME],

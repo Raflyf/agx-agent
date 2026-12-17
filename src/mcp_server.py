@@ -683,9 +683,11 @@ def run_detached_worker(task_id: str, worker_token: str) -> int:
                 cur["worker_create_time"] = 0
                 cur["model_actual"] = str(sg_res.get("model_actual") or "")
                 mods = list(sg_res.get("modified_files") or [])
+                v_after = bool(sg_res.get("verified_after_write", False))
+                v_checks = list(sg_res.get("verification_checks") or [])
                 hdr = (
                     f"[snapgent steps={sg_res.get('steps', 0)}, tool_calls={sg_res.get('tool_calls', 0)}, "
-                    f"modified_files={mods}]\n\n"
+                    f"verified_after_write={v_after}, checks={v_checks}, modified_files={mods}]\n\n"
                 )
                 txt = hdr + str(sg_res.get("text") or "")
                 cur["text"] = txt

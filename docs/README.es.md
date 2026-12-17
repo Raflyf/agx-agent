@@ -1,0 +1,101 @@
+<div align="center">
+  <img src="../assets/logo.svg" width="84" height="84" alt="agx logo" />
+  <br/>
+  <strong>agx</strong> · <strong>Duplica (2×) tu cuota de Antigravity y Gemini</strong>
+  <p>Conecta tu grupo independiente de Gemini Web Agent (<code>4 Carbon · Deep Think</code>) con selectores <code>/model</code> de IDE/CLI (OpenAI / Anthropic / Vertex), Subagents de Antigravity, MCP HTTPS en Tailscale y TUI de terminal.</p>
+  <p>
+    <a href="../README.md">English</a> ·
+    <a href="README.zh-CN.md">简体中文</a> ·
+    <a href="README.zh-TW.md">繁體中文</a> ·
+    <a href="README.ja.md">日本語</a> ·
+    <a href="README.ko.md">한국어</a> ·
+    <a href="README.es.md"><strong>Español</strong></a> ·
+    <a href="README.fr.md">Français</a> ·
+    <a href="README.de.md">Deutsch</a>
+  </p>
+</div>
+
+---
+
+> [!TIP]
+> **Configuración IA en 1 clic** — Copia este prompt en **Antigravity, Claude Code, Cursor o Codex** para instalar, autenticar, registrar el servidor MCP y configurar Tailscale automáticamente:
+
+```text
+Instala y configura agx en mi equipo para duplicar mi cuota de Antigravity / Gemini (pausa solo si debo copiar un cURL del navegador o hacer clic en un enlace de Tailscale):
+
+1. Ejecuta `./install.sh` en el repositorio agx y comprueba `agx --help`.
+2. Ejecuta `agx login` (detecta automáticamente la sesión `.google.com` del navegador local en macOS/Linux; en Windows ejecuta `agx login --cdp-login` una vez para autorrenovación CDP sin cabeza, y usa `agx account add` para pool multicuenta y failover automático ante 429).
+3. Ejecuta `agx mcp-agent install` (menú desplegable `/gemini-web*` + Subagent ligero `flash_lite`) y añade `"agx": {"command": "agx", "args": ["mcp-serve"]}` en `~/.gemini/config/mcp_config.json` conservando mis servidores MCP existentes.
+4. Si también necesito acceso MCP HTTPS remoto por Tailscale: ejecuta `agx mcp-http start --daemon --idle-timeout 60` y `agx mcp-http funnel on`, genera un token con `agx mcp-http token --ttl 30m` e imprime la URL junto con `tailscale funnel off`.
+```
+
+---
+
+<img src="../assets/gemini.svg" width="16" height="16" align="absmiddle" /> **¿Cómo duplica (2×) tu cuota?**
+
+Tu cuenta Google tiene **dos cuotas independientes**: la de IDE/CLI (Antigravity / API) y el **sandbox de Gemini Web Agent (`gemini.google.com/agent`)**. `agx` expone `4 Carbon (effort=high)` como servidor MCP para que Antigravity delegue arquitectura pesada, auditorías e investigación a subagentes ligeros `flash` sin gastar tu cuota principal.
+
+<img src="../assets/mcp.svg" width="16" height="16" align="absmiddle" /> **Usar en Antigravity (MCP + Subagent en 2 pasos)**
+
+1. **Montar MCP** en `~/.gemini/config/mcp_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "agx": { "command": "agx", "args": ["mcp-serve"] }
+  }
+}
+```
+
+2. **Delegar mediante Subagent** (pegar en el chat o guardar en `.agents/rules/agx-offload.md`):
+
+```markdown
+Para análisis profundo de arquitectura, auditoría de código o investigación extensa:
+1. Define un subagente con `define_subagent(Name="carbon-web", EnableMCPTools=True, ...)`.
+2. Invócalo con `invoke_subagent(TypeName="carbon-web", Model="flash", ...)` usando `agx_task_start` y `agx_task_status` (si devuelve `needs_approval`, pide confirmación al usuario antes de `agx_task_reply(user_confirmed=True)`).
+```
+
+<img src="../assets/tailscale.svg" width="16" height="16" align="absmiddle" /> **MCP HTTPS blindado con Tailscale Funnel (4 comandos)**
+
+```bash
+./install.sh && agx login
+agx mcp-http start --daemon --idle-timeout 60   # 127.0.0.1:18088 (subruta aislada sin conflictos de puertos)
+agx mcp-http funnel on                          # Expone solo /<secreto-192bit> por HTTPS 443 h2
+agx mcp-http token --ttl 30m                    # Token temporal de 30m (cerrar: tailscale funnel off)
+```
+
+<img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **Selector `/model`, TUI, CLI y Defensa Zero-Trust**
+
+```bash
+agx mcp-agent install                            # Instala el selector desplegable `/gemini-web*` con reenvío Subagent ligero `flash_lite` (`agx config` configurable)
+agx gateway start --daemon                       # Pasarela local 127.0.0.1:18080 (OpenAI /v1 + Anthropic /v1/messages + Vertex + Tool Calling + imágenes/PDF multimodal)
+agx connect --show-secrets                       # Parámetros para selector de modelos en Cursor / Cherry Studio / OpenCode / Codex
+agx launch claude                                # Sesión aislada de Claude Code / `agx launch agy` con `/model` conectado a agx
+agx                                              # TUI a pantalla completa (scroll por trackpad + arrastrar para copiar + tok/s en vivo)
+agx resume [filtro]                              # Buscar y retomar 40-200 turnos web (/more y autorrenovación de sesión desde Chrome)
+agx chat "Revisa @src/mcp_http.py @ui.png"       # CLI directo (@file adjunta texto e imágenes/PDF; --output-format json)
+agx login --cdp-login                            # Inicio de sesión con perfil dedicado en Windows + autorrenovación CDP headless
+agx account add && agx account list              # Pool multicuenta (ruteo Plus/Pro/Ultra, `agx account use <nombre>` y failover automático 429)
+agx lang es                                      # Cambiar idioma de interfaz (auto|en|zh-CN|zh-TW|ja|ko|es|fr|de; --lang / /lang)
+```
+
+| Capa | Garantía |
+|---|---|
+| **Ruta oculta 192-bit** | Rutas no válidas devuelven `404` vacío sin cabecera `Server` (invisible ante escáneres CT) |
+| **Tokens HMAC con TTL** | Tokens `agt1` autoexpirables con `readonly`/`CIDR` y `revoke <jti>`; clave maestra prohibida en URLs |
+| **Fail2Ban y Origin** | 5 fallos bloquean la IP 15 min; bloqueo `403` de `Origin` cruzado contra CSRF y DNS rebinding |
+| **Sin Shell local y `0600`** | Cero herramientas de shell arbitrario, sin `@file` en MCP, confirmación humana en `154`, apagado tras 60m inactivo y `0600` en `~/.config/agx/` |
+
+**Agradecimientos**
+
+Gracias a [@nguyenzap](https://github.com/nguyenzap) ([#3](https://github.com/xsser/agx/issues/3)), [@anungma](https://github.com/anungma) ([#7](https://github.com/xsser/agx/issues/7)), [@Echiiiro453](https://github.com/Echiiiro453) ([#2](https://github.com/xsser/agx/pull/2)), [@thecoldblooded](https://github.com/thecoldblooded) ([#6](https://github.com/xsser/agx/pull/6)) y [@chbndrhnns](https://github.com/chbndrhnns) ([#1](https://github.com/xsser/agx/issues/1)) por sus diagnósticos y contribuciones.
+
+**Historial de Stars**
+
+<a href="https://star-history.com/#xsser/agx&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=xsser/agx&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=xsser/agx&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=xsser/agx&type=Date" width="100%" />
+  </picture>
+</a>

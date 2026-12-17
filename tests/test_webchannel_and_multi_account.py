@@ -1,0 +1,477 @@
+#!/usr/bin/env python3
+"""Unit tests for default WebChannel transport, AID reconnect, Carbon gateway tools, and multi-account selection."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import threading
+import unittest
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SRC_DIR = REPO_ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+import agx_cli as ga  # noqa: E402
+import chrome_cookie as cc  # noqa: E402
+import user_config as uc  # noqa: E402
+import vertex_gateway as vg  # noqa: E402
+
+
+class _FakePipeProc:
+    """Minimal Popen double backed by a real OS pipe so selectors.DefaultSelector works authentically."""
+
+    def __init__(self, payload: bytes, returncode: int = 0, stderr_bytes: bytes = b"") -> None:
+        r_fd, w_fd = os.pipe()
+        os.write(w_fd, payload)
+        os.close(w_fd)
+        self.stdout = os.fdopen(r_fd, "rb", buffering=0)
+        self.stderr = io.BytesIO(stderr_bytes)
+        self._rc = returncode
+        self.returncode: int | None = None
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def terminate(self) -> None:
+        if self.returncode is None:
+            self.returncode = self._rc
+
+    def kill(self) -> None:
+        if self.returncode is None:
+            self.returncode = self._rc
+
+    def wait(self, timeout: float | None = None) -> int:
+        if self.returncode is None:
+            self.returncode = self._rc
+        try:
+            self.stdout.close()
+        except OSError:
+            pass
+        return self.returncode
+
+
+def _wc_frame(aid: int, payload_obj: object) -> bytes:
+    body = json.dumps([[aid, payload_obj]], ensure_ascii=False)
+    return f"{len(body)}\n{body}".encode("utf-8")
+
+
+class WebChannelDefaultAndReconnectTests(unittest.TestCase):
+    def test_default_transport_is_webchannel_with_missing_signing_fallback(self) -> None:
+        self.assertEqual(uc.DEFAULT_USER_CONFIG["defaults"]["mode"], "webchannel")
+        self.assertEqual(ga.BUILTIN_DEFAULTS["mode"], "webchannel")
+        with mock.patch.object(uc, "load_raw_disk_config", return_value={}):
+            defs = ga.get_effective_defaults({})
+        self.assertEqual(defs["mode"], "webchannel")
+
+        # Complete Google cookie with SAPISID + 1PAPISID -> stays webchannel
+        full_ck = "__Secure-1PSID=abc; SAPISID=s1; __Secure-1PAPISID=p1"
+        self.assertEqual(ga.resolve_effective_transport(None, defs, full_ck), "webchannel")
+
+        # Incomplete or empty cookie without SAPISID/3PAPISID -> falls back cleanly to http unless explicitly forced
+        no_sig_ck = "__Secure-1PSID=abc; SID=xyz"
+        self.assertEqual(ga.resolve_effective_transport(None, defs, ""), "http")
+        self.assertEqual(ga.resolve_effective_transport(None, defs, no_sig_ck), "http")
+        self.assertEqual(ga.resolve_effective_transport("webchannel", defs, no_sig_ck), "webchannel")
+        self.assertEqual(ga.resolve_effective_transport("http", defs, full_ck), "http")
+
+    def test_default_effort_is_high_and_max_maps_to_extended(self) -> None:
+        self.assertEqual(uc.DEFAULT_USER_CONFIG["defaults"]["effort"], "high")
+        self.assertEqual(ga.BUILTIN_DEFAULTS["effort"], "high")
+        with mock.patch.object(uc, "load_raw_disk_config", return_value={}):
+            defs = ga.get_effective_defaults({})
+        self.assertEqual(defs["effort"], "high")
+
+        # All tiers pick high by default
+        for cat in ("MODE_CATEGORY_ULTRA", "MODE_CATEGORY_PRO", "MODE_CATEGORY_FAST", "MODE_CATEGORY_FLASH_LITE"):
+            _, rec_eff = ga.pick_best_account_model(
+                {"available_models": [{"id": "1234567890abcdef", "title": "M", "mode_category": cat}]}
+            )
+            self.assertEqual(rec_eff, "high")
+
+        # high / max / xhigh all map to THINKING_LEVEL_EXTENDED(2) so server never downgrades to STANDARD(1)
+        for alias in ("high", "extended", "max", "xhigh"):
+            self.assertEqual(ga.resolve_effort_spec(alias), ("THINKING_LEVEL_EXTENDED", 2))
+        self.assertEqual(ga.resolve_effort_spec("deep-think"), ("THINKING_LEVEL_DEEP_THINK", 3))
+
+    def test_summary_is_failure_flags_routed_empty_cutoff(self) -> None:
+        self.assertTrue(
+            ga.summary_is_failure(
+                {"phases": ["ROUTED"], "text": "", "errors": [], "interactive_prompts": []},
+                http_status="200",
+            )
+        )
+        self.assertFalse(
+            ga.summary_is_failure(
+                {"phases": ["ROUTED", "STREAMING", "COMPLETED"], "text": "ok", "errors": [], "interactive_prompts": []},
+                http_status="200",
+            )
+        )
+
+    def test_webchannel_reconnects_after_60s_eof_with_latest_aid(self) -> None:
+        """Simulates Google WebChannel 60s backchannel EOF after ROUTED (AID=3) and verifies AID=3 resume."""
+        routed_ev = {
+            "data": {
+                "generate": {
+                    "phase": "ROUTED",
+                    "conversationId": "c_test123",
+                    "requestId": "r_test123",
+                }
+            }
+        }
+        completed_ev = {
+            "data": {
+                "generate": {
+                    "phase": "COMPLETED",
+                    "conversationId": "c_test123",
+                    "requestId": "r_test123",
+                    "turn": {
+                        "response": {
+                            "modelAttributionName": "4 Carbon",
+                            "resolvedModeCategory": "MODE_CATEGORY_ULTRA",
+                            "modelResponses": [
+                                {"responseId": "rc_test123", "markdownResponse": "42"}
+                            ],
+                        }
+                    },
+                }
+            }
+        }
+
+        attempt0_bytes = (
+            _wc_frame(1, ["noop"])
+            + _wc_frame(2, [{"sessionResponse": {"initialResponse": {}}}])
+            + _wc_frame(3, [{"subscriptionId": "1", "event": {"payloadJson": json.dumps(routed_ev)}}])
+            + _wc_frame(4, ["noop"])
+        )
+        attempt1_bytes = (
+            _wc_frame(5, [{"subscriptionId": "1", "event": {"payloadJson": json.dumps(completed_ev)}}])
+            + _wc_frame(6, [{"complete": {}}])
+        )
+
+        observed_back_urls: list[str] = []
+        observed_curl_calls: list[str] = []
+        popen_idx = 0
+
+        def _fake_popen(cmd: list[str], **kwargs: object) -> _FakePipeProc:
+            nonlocal popen_idx
+            cfg_path = Path(cmd[-1])
+            cfg_txt = cfg_path.read_text(encoding="utf-8")
+            url_line = next(line for line in cfg_txt.splitlines() if line.startswith("url = "))
+            observed_back_urls.append(url_line)
+            proc = _FakePipeProc(attempt0_bytes if popen_idx == 0 else attempt1_bytes, returncode=0)
+            popen_idx += 1
+            return proc
+
+        def _fake_curl(url: str, **kwargs: object) -> tuple[str, str, str]:
+            observed_curl_calls.append(url)
+            if kwargs.get("body") == "count=0":
+                return "200", url, 'HTTP/2 200\r\nx-http-session-id: gsid_abc\r\n\r\n[[0,["c","sid_xyz","",8]]]'
+            if "TYPE=terminate" in url:
+                return "200", url, ""
+            return "200", url, "8\n[1,1,7]\n"
+
+        state = {
+            "logged_in": True,
+            "authuser": "0",
+            "api_key": "k_test",
+            "server_token": "tok_test",
+            "pa_host": "https://geminiweb-pa.clients6.google.com",
+            "available_models": [
+                {"id": "95a4c0abcba24364", "title": "4 Carbon", "mode_category": "MODE_CATEGORY_ULTRA"}
+            ],
+        }
+        cookie = "__Secure-1PSID=p1; SAPISID=s1; __Secure-1PAPISID=ap1"
+
+        with (
+            mock.patch.object(ga, "run_curl_request", side_effect=_fake_curl),
+            mock.patch.object(ga.subprocess, "Popen", side_effect=_fake_popen),
+            mock.patch.object(ga.time, "sleep", return_value=None),
+        ):
+            res = ga.stream_gemini_turn(
+                "6*7=?",
+                state,
+                cookie,
+                model="carbon",
+                effort="max",
+                transport="webchannel",
+                timeout=30,
+                persist_conversation=False,
+            )
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["channel"], "webchannel")
+        self.assertEqual(res["summary"]["modelAttributionName"], "4 Carbon")
+        self.assertEqual(res["summary"]["text"], "42")
+        self.assertEqual(len(observed_back_urls), 2)
+        self.assertIn("AID=0", observed_back_urls[0])
+        self.assertIn("AID=4", observed_back_urls[1])
+        # Forward must be sent only once, and terminate only once at the very end
+        fwd_calls = [u for u in observed_curl_calls if "RID=" in u and "TYPE=terminate" not in u and "CVER=22" not in u]
+        term_calls = [u for u in observed_curl_calls if "TYPE=terminate" in u]
+        self.assertEqual(len(fwd_calls), 1)
+        self.assertEqual(len(term_calls), 1)
+        self.assertIn("AID=6", term_calls[0])
+
+    def test_webchannel_401_handshake_triggers_auto_refresh_retry(self) -> None:
+        calls = {"hs": 0}
+        completed_ev = {
+            "data": {
+                "generate": {
+                    "phase": "COMPLETED",
+                    "conversationId": "c_ref",
+                    "requestId": "r_ref",
+                    "turn": {
+                        "response": {
+                            "modelAttributionName": "4 Carbon",
+                            "modelResponses": [{"responseId": "rc_ref", "markdownResponse": "recovered"}],
+                        }
+                    },
+                }
+            }
+        }
+
+        def _fake_curl(url: str, **kwargs: object) -> tuple[str, str, str]:
+            if kwargs.get("body") == "count=0":
+                calls["hs"] += 1
+                if calls["hs"] == 1:
+                    return "401", url, "HTTP/2 401\r\n\r\nUnauthorized"
+                return "200", url, 'HTTP/2 200\r\nx-http-session-id: gsid_2\r\n\r\n[[0,["c","sid_2","",8]]]'
+            return "200", url, "8\n[1,1,7]\n"
+
+        def _fake_popen(cmd: list[str], **kwargs: object) -> _FakePipeProc:
+            return _FakePipeProc(
+                _wc_frame(1, [{"subscriptionId": "1", "event": {"payloadJson": json.dumps(completed_ev)}}]),
+                returncode=0,
+            )
+
+        state = {
+            "logged_in": True,
+            "authuser": "0",
+            "available_models": [
+                {"id": "95a4c0abcba24364", "title": "4 Carbon", "mode_category": "MODE_CATEGORY_ULTRA"}
+            ],
+        }
+        old_ck = "__Secure-1PSID=old; SAPISID=s1; __Secure-1PAPISID=ap1"
+        new_ck = "__Secure-1PSID=new; SAPISID=s2; __Secure-1PAPISID=ap2"
+
+        with (
+            mock.patch.object(ga, "run_curl_request", side_effect=_fake_curl),
+            mock.patch.object(ga.subprocess, "Popen", side_effect=_fake_popen),
+            mock.patch.object(ga, "_try_auto_refresh_session", return_value=(True, new_ck, dict(state))) as m_ref,
+            mock.patch.object(ga.time, "sleep", return_value=None),
+        ):
+            res = ga.stream_gemini_turn(
+                "hi",
+                state,
+                old_ck,
+                model="carbon",
+                transport="webchannel",
+                persist_conversation=False,
+            )
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["summary"]["text"], "recovered")
+        self.assertEqual(calls["hs"], 2)
+        m_ref.assert_called_once()
+
+    def test_gateway_preserves_remy_for_carbon_with_tools_but_uses_chat_for_neon(self) -> None:
+        cfg = {
+            "host": "127.0.0.1",
+            "port": 0,
+            "project": "agx-test",
+            "location": "global",
+            "feature_mode": "",
+            "keys": [{"id": "k1", "key": "test-key", "enabled": True}],
+        }
+        fake_state = {
+            "logged_in": True,
+            "agent_supported": True,
+            "available_models": [
+                {"id": "797f3d0293f288ad", "title": "4 Neon", "mode_category": "MODE_CATEGORY_PRO"},
+                {"id": "95a4c0abcba24364", "title": "4 Carbon", "mode_category": "MODE_CATEGORY_ULTRA"},
+            ],
+        }
+        observed: list[dict[str, object]] = []
+
+        class _Store:
+            def get_config(self) -> dict[str, object]:
+                return cfg
+
+            def get_auth_and_state(self) -> tuple[str, dict[str, object]]:
+                return "SID=ck; SAPISID=s1; __Secure-1PAPISID=p1", dict(fake_state)
+
+        def _fake_turn(prompt: str, state: dict[str, object], cookie_str: str, **kwargs: object) -> dict[str, object]:
+            observed.append({"model": kwargs.get("model"), "feature_mode": kwargs.get("feature_mode")})
+            snap = {"text": "done", "thoughts": [], "responseId": "r1", "phase": "COMPLETED"}
+            return {"ok": True, "http_status": "200", "summary": snap}
+
+        srv = vg.VertexThreadingHTTPServer(("127.0.0.1", 0), _Store())  # type: ignore[arg-type]
+        port = srv.server_port
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            with mock.patch.object(ga, "stream_gemini_turn", side_effect=_fake_turn):
+                for mdl in ("gemini-4-neon", "gemini-4-carbon"):
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/v1beta/models/{mdl}:generateContent",
+                        data=json.dumps({
+                            "contents": [{"role": "user", "parts": [{"text": "check"}]}],
+                            "tools": [{"functionDeclarations": [{"name": "ping", "parameters": {"type": "object"}}]}],
+                        }).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "x-goog-api-key": "test-key"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=10) as r:
+                        self.assertEqual(r.status, 200)
+            self.assertEqual(observed[0]["feature_mode"], "chat")
+            self.assertIsNone(observed[1]["feature_mode"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+class MultiAccountDiscoveryAndSelectionTests(unittest.TestCase):
+    def test_probe_cookie_authusers_stops_at_signin_redirect_and_deduplicates(self) -> None:
+        pages = {
+            "https://gemini.google.com/app": ("200", {"QrtxK": "0", "oPEP7c": "primary@example.com", "S06Grb": "g0"}),
+            "https://gemini.google.com/u/1/app": ("200", {"QrtxK": "1", "oPEP7c": "work@example.com", "S06Grb": "g1"}),
+            "https://gemini.google.com/u/2/app": ("200", {"QrtxK": "2", "oPEP7c": "backup@example.com", "S06Grb": "g2"}),
+        }
+
+        def _fake_curl(url: str, **kwargs: object) -> tuple[str, str, str]:
+            if url in pages:
+                st, wiz = pages[url]
+                html = f"<script>window.WIZ_global_data = {json.dumps(wiz)};</script>"
+                return st, url, f"HTTP/2 200\r\n\r\n{html}"
+            return (
+                "302",
+                url,
+                "HTTP/2 302\r\nlocation: https://accounts.google.com/v3/signin/identifier?authuser=3\r\n\r\n",
+            )
+
+        with mock.patch.object(ga, "run_curl_request", side_effect=_fake_curl):
+            slots = cc.probe_cookie_authusers("SID=a; SAPISID=b", max_slots=8)
+
+        self.assertEqual([s["authuser"] for s in slots], ["0", "1", "2"])
+        self.assertEqual([s["email"] for s in slots], ["primary@example.com", "work@example.com", "backup@example.com"])
+
+    def test_discover_chrome_google_accounts_orders_primary_profile_u0_first(self) -> None:
+        fake_sessions = [
+            {
+                "browser": "chrome",
+                "profile_id": "Default",
+                "display_name": "Personal",
+                "user_name": "p0@example.com",
+                "cookies": {},
+                "cookie_str": "CK_DEFAULT",
+                "key_count": 21,
+                "has_ts": 1,
+                "latest_access_utc": 200,
+            },
+            {
+                "browser": "chrome",
+                "profile_id": "Profile 1",
+                "display_name": "Work",
+                "user_name": "w0@example.com",
+                "cookies": {},
+                "cookie_str": "CK_WORK",
+                "key_count": 21,
+                "has_ts": 1,
+                "latest_access_utc": 100,
+            },
+        ]
+
+        def _fake_probe(ck: str, **kwargs: object) -> list[dict[str, str]]:
+            if ck == "CK_DEFAULT":
+                return [
+                    {"authuser": "0", "email": "p0@example.com", "gaia_id": "g0"},
+                    {"authuser": "1", "email": "p1@example.com", "gaia_id": "g1"},
+                ]
+            return [{"authuser": "0", "email": "w0@example.com", "gaia_id": "gw0"}]
+
+        with (
+            mock.patch.object(cc, "scan_chrome_google_sessions", return_value=fake_sessions),
+            mock.patch.object(cc, "probe_cookie_authusers", side_effect=_fake_probe),
+        ):
+            accts = cc.discover_chrome_google_accounts(browser="auto")
+
+        self.assertEqual(len(accts), 3)
+        self.assertEqual(
+            [(a["profile_id"], a["authuser"], a["email"]) for a in accts],
+            [
+                ("Default", "0", "p0@example.com"),
+                ("Default", "1", "p1@example.com"),
+                ("Profile 1", "0", "w0@example.com"),
+            ],
+        )
+
+    def test_prompt_select_chrome_accounts_modes(self) -> None:
+        pal = ga.AnsiPalette("never")
+        accounts = [
+            {"browser": "chrome", "profile_id": "Default", "display_name": "P", "authuser": "0", "email": "a@example.com"},
+            {"browser": "chrome", "profile_id": "Default", "display_name": "P", "authuser": "1", "email": "b@example.com"},
+            {"browser": "chrome", "profile_id": "Profile 1", "display_name": "W", "authuser": "0", "email": "c@example.com"},
+        ]
+
+        # Non-interactive -> picks default_index without calling input()
+        with mock.patch("builtins.input", side_effect=AssertionError("must not prompt")):
+            picked = ga._prompt_select_chrome_accounts(accounts, pal, default_index=0, non_interactive=True)
+        self.assertEqual([p["email"] for p in picked or []], ["a@example.com"])
+
+        # Interactive empty Enter -> default first
+        with (
+            mock.patch.object(sys.stdin, "isatty", return_value=True),
+            mock.patch("builtins.input", return_value=""),
+        ):
+            picked = ga._prompt_select_chrome_accounts(accounts, pal, default_index=0, non_interactive=False)
+        self.assertEqual([p["email"] for p in picked or []], ["a@example.com"])
+
+        # Interactive single pick "2"
+        with (
+            mock.patch.object(sys.stdin, "isatty", return_value=True),
+            mock.patch("builtins.input", return_value="2"),
+        ):
+            picked = ga._prompt_select_chrome_accounts(accounts, pal, default_index=0, non_interactive=False)
+        self.assertEqual([p["email"] for p in picked or []], ["b@example.com"])
+
+        # Interactive multi pick "1,3"
+        with (
+            mock.patch.object(sys.stdin, "isatty", return_value=True),
+            mock.patch("builtins.input", return_value="1,3"),
+        ):
+            picked = ga._prompt_select_chrome_accounts(accounts, pal, default_index=0, non_interactive=False)
+        self.assertEqual([p["email"] for p in picked or []], ["a@example.com", "c@example.com"])
+
+        # Interactive "a" skips already-in-pool emails
+        with (
+            mock.patch.object(sys.stdin, "isatty", return_value=True),
+            mock.patch("builtins.input", return_value="a"),
+        ):
+            picked = ga._prompt_select_chrome_accounts(
+                accounts,
+                pal,
+                existing_emails={"a@example.com"},
+                default_index=1,
+                non_interactive=False,
+            )
+        self.assertEqual([p["email"] for p in picked or []], ["b@example.com", "c@example.com"])
+
+        # Interactive "q" cancels
+        with (
+            mock.patch.object(sys.stdin, "isatty", return_value=True),
+            mock.patch("builtins.input", return_value="q"),
+        ):
+            picked = ga._prompt_select_chrome_accounts(accounts, pal, default_index=0, non_interactive=False)
+        self.assertIsNone(picked)
+
+
+if __name__ == "__main__":
+    unittest.main()

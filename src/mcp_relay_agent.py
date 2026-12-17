@@ -583,6 +583,267 @@ Use `session_key` = active host `Conversation ID` (from `[Gemini Web Selector Co
 """
 
 
+def _build_opencode_one_click_cmd_md(preset: dict[str, str]) -> str:
+    clean_desc = _sanitize_single_line(i18n.tr(preset["short_desc"]))
+    clean_menu = _sanitize_single_line(preset["menu_label"])
+    return (
+        "---\n"
+        f"description: {json.dumps(clean_desc, ensure_ascii=False)}\n"
+        "---\n\n"
+        "You are running inside OpenCode. The agx MCP server (server name `agx`, tools prefixed `agx_`) is the relay.\n\n"
+        "1. Determine `session_key`: use `host_session_key` from `[Gemini Web Selector Context]` (your active OpenCode `ses_...` session id); only fall back to `<workspace>-main` if no `ses_...` id is present.\n"
+        "2. Call MCP tool `agx_mcp_model` with:\n"
+        f"   `session_key=<session_key>, model={json.dumps(preset['model_arg'])}, effort={json.dumps(preset['effort'])}, relay_enabled=true`\n"
+        "3. If `$ARGUMENTS` is empty, reply with exactly one line:\n"
+        f"   `Switched to {clean_menu} — agx relay active (subsequent prompts stay on Gemini Web until /gemini-web-off).`\n"
+        "4. If `$ARGUMENTS` carries a task:\n"
+        "   - Do NOT answer or implement it yourself on the host model.\n"
+        "   - Gather any needed local file/skill context.\n"
+        "   - Pure Q&A / text task -> call `agx_relay_chat`:\n"
+        "     `prompt=$ARGUMENTS, session_key=<session_key>, local_context=<gathered context>, wait_seconds=55`\n"
+        "   - Coding / file edit / command / MCP task -> call `agx_snapgent_run`:\n"
+        "     `prompt=$ARGUMENTS, cwd=<workspace>, session_key=<session_key>, include_global_mcps=true, max_steps=25, wait_seconds=35`\n"
+        "   - While a call returns `running`, poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal (`completed`, `needs_approval`, `needs_input`, `failed`, `cancelled`).\n"
+        "   - If the task requires local writes or checks the relay returned, execute them on the host, then run Orchestrator Verification & Triage against disk/runtime (confirm `verified_after_write=True` / `checks` and run a syntax/test/HTTP check on modified files). If bugs or misses remain: fix small localized issues directly on the host and re-verify; for complex logic or multi-file bugs, escalate to Web `4 Neon` (`agx_snapgent_run` / `agx_relay_chat` with `model=\"neon\", effort=\"high\"`) with exact failure logs, then re-verify. Present the verified Gemini Web response verbatim.\n"
+        "   - If status is `needs_approval` or `needs_input`, show the exact card/options to the user without auto-approving.\n"
+    )
+
+
+def _build_opencode_off_cmd_md() -> str:
+    return (
+        "---\n"
+        'description: "Disable the agx Gemini Web relay for this session and return to the host model."\n'
+        "---\n\n"
+        "Determine `session_key` (use `host_session_key` from `[Gemini Web Selector Context]` or active `ses_...` session id, else `<workspace>-main`).\n\n"
+        "Call MCP tool `agx_mcp_model` with:\n"
+        "`session_key=<session_key>, relay_enabled=false`\n\n"
+        "Reply with exactly one line:\n"
+        "`Switched back to host model — agx relay off for this session.`\n"
+    )
+
+
+_OPENCODE_RELAY_PLUGIN_TS = r'''import { createHash } from "node:crypto"
+import { existsSync, readFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
+
+const SAFE_KEY_RE = /^[a-zA-Z0-9_-]{1,80}$/
+const MARKER_ACTIVE = "[Gemini Web Relay ACTIVE"
+const MARKER_CTX = "[Gemini Web Selector Context]"
+
+const lastCmdBySession = new Map<string, string>()
+const lastTextBySession = new Map<string, string>()
+
+function normalizeKey(raw: string): string {
+  const s = (raw || "").trim()
+  if (!s) return ""
+  if (SAFE_KEY_RE.test(s)) return s.toLowerCase()
+  return "s_" + createHash("sha256").update(s, "utf8").digest("hex").slice(0, 32)
+}
+
+function relaysDir(): string {
+  const agxHome = (process.env.AGX_HOME || "").trim()
+  if (agxHome) return join(agxHome, "mcp_relays")
+  const xdg = (process.env.XDG_CONFIG_HOME || "").trim()
+  return join(xdg || join(homedir(), ".config"), "agx", "mcp_relays")
+}
+
+function readRelayDoc(safeKey: string): Record<string, any> | null {
+  if (!safeKey) return null
+  const p = join(relaysDir(), `${safeKey}.json`)
+  if (!existsSync(p)) return null
+  try {
+    const parsed = JSON.parse(readFileSync(p, "utf8"))
+    return parsed && typeof parsed === "object" ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function extractTextFromParts(parts: any): string {
+  if (!Array.isArray(parts)) return ""
+  return parts
+    .map((p: any) => (p && typeof p.text === "string" ? p.text : ""))
+    .join(" ")
+    .trim()
+}
+
+function extractLastUserText(messages: any): string {
+  if (!Array.isArray(messages)) return ""
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    const role = m?.info?.role ?? m?.role
+    if (role === "user") {
+      const txt = extractTextFromParts(m?.parts ?? m?.content)
+      if (txt) return txt
+    }
+  }
+  return ""
+}
+
+function buildInstruction(sessionID: string, providerID: string, userText: string, cmdName: string): string | null {
+  if (!sessionID || providerID === "agx") return null
+  const safeKey = normalizeKey(sessionID)
+  if (!safeKey) return null
+
+  const lowCmd = (cmdName || "").toLowerCase().trim()
+  const lowTxt = (userText || "").toLowerCase().trim()
+  if (lowCmd === "gemini-web-off" || lowTxt.startsWith("/gemini-web-off") || lowTxt.startsWith("/gemini-mcp off")) {
+    return null
+  }
+
+  const doc = readRelayDoc(safeKey)
+  const isSlash = lowCmd.startsWith("gemini-web") || lowCmd.startsWith("gemini-mcp") || lowTxt.startsWith("/gemini-web") || lowTxt.startsWith("/gemini-mcp")
+  if (isSlash) {
+    const mdl = String(doc?.model_display || doc?.model || "auto-best")
+    const eff = String(doc?.effort || "auto-best")
+    const rConv = String(doc?.conversation_id || "new")
+    return `${MARKER_CTX} host_session_key="${safeKey}" | relay_enabled=${Boolean(doc?.relay_enabled)} | active_model=${mdl} | effort=${eff} | remote_conv=${rConv}. Always pass session_key="${safeKey}" (never "<workspace>-main") to agx_mcp_model / agx_snapgent_run / agx_relay_chat.`
+  }
+
+  if (!doc?.relay_enabled) return null
+  const mdl = String(doc.model_display || doc.model || "auto-best")
+  const eff = String(doc.effort || "auto-best")
+  const rConv = String(doc.conversation_id || "new")
+  return (
+    `${MARKER_ACTIVE} | session_key=${safeKey} | web_model=${mdl} (${eff}) | remote_conv=${rConv}]\n` +
+    "MANDATORY PERSISTENT RELAY PROTOCOL (active until the user runs /gemini-web-off):\n" +
+    `1) Do NOT answer or implement this request directly on the host model; forward this turn to Gemini Web via MCP server \`agx\` using session_key="${safeKey}".\n` +
+    `2) Coding / file edit / command / MCP task -> call \`agx_snapgent_run(prompt=<user request + minimal context>, cwd=<workspace>, session_key="${safeKey}", include_global_mcps=true, max_steps=25, wait_seconds=35)\`. Pure Q&A -> call \`agx_relay_chat(prompt=<user request>, session_key="${safeKey}", local_context=<optional>, wait_seconds=55)\`.\n` +
+    "3) Poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal (`completed`, `needs_approval`, `needs_input`, `failed`, `cancelled`).\n" +
+    "4) Orchestrator Verification & Triage: verify `verified_after_write=True` / `checks` and run a local syntax/test/HTTP check on modified files; fix minor localized bugs directly on the host and re-verify, or escalate complex bugs to Web `4 Neon` (`model=\"neon\", effort=\"high\"`). Present the verified answer clearly."
+  )
+}
+
+function pushSystemBlock(systemArr: any, text: string): void {
+  if (!Array.isArray(systemArr) || !text) return
+  const already = systemArr.some((b: any) => {
+    const t = typeof b === "string" ? b : typeof b?.text === "string" ? b.text : ""
+    return t.includes(MARKER_ACTIVE) || t.includes(MARKER_CTX)
+  })
+  if (already) return
+  const usesObjects = systemArr.some((b: any) => b && typeof b === "object")
+  systemArr.push(usesObjects ? { type: "text", text } : text)
+}
+
+const AgxRelayOpenCodePlugin = {
+  id: "agx-relay",
+
+  async setup(ctx: any) {
+    for (const hookName of ["context", "generate"]) {
+      await ctx?.session?.hook?.(hookName, (e: any) => {
+        const sessionID = String(e?.sessionID || "")
+        const providerID = String(e?.model?.providerID ?? e?.model?.provider ?? "")
+        const userText = extractLastUserText(e?.messages) || lastTextBySession.get(sessionID) || ""
+        const cmdName = lastCmdBySession.get(sessionID) || ""
+        const block = buildInstruction(sessionID, providerID, userText, cmdName)
+        if (block) pushSystemBlock(e?.system, block)
+        if (cmdName) lastCmdBySession.delete(sessionID)
+      })
+    }
+  },
+
+  async server() {
+    return {
+      "command.execute.before": async (input: any, output: any) => {
+        const sessionID = String(input?.sessionID || "")
+        const cmd = String(input?.command || "")
+        if (sessionID && cmd) lastCmdBySession.set(sessionID, cmd)
+        if (sessionID && (cmd.startsWith("gemini-web") || cmd.startsWith("gemini-mcp")) && cmd !== "gemini-web-off") {
+          const safeKey = normalizeKey(sessionID)
+          if (safeKey && Array.isArray(output?.parts)) {
+            output.parts.unshift({ type: "text", text: `${MARKER_CTX} host_session_key="${safeKey}"\n` })
+          }
+        }
+      },
+      "chat.message": async (input: any, output: any) => {
+        const sessionID = String(input?.sessionID || "")
+        const txt = extractTextFromParts(output?.parts)
+        if (sessionID && txt) lastTextBySession.set(sessionID, txt)
+      },
+      "experimental.chat.system.transform": async (input: any, output: any) => {
+        const sessionID = String(input?.sessionID || "")
+        const providerID = String(input?.model?.providerID || "")
+        const userText = lastTextBySession.get(sessionID) || ""
+        const cmdName = lastCmdBySession.get(sessionID) || ""
+        const block = buildInstruction(sessionID, providerID, userText, cmdName)
+        if (block) pushSystemBlock(output?.system, block)
+        if (cmdName) lastCmdBySession.delete(sessionID)
+      },
+    }
+  },
+}
+
+export default AgxRelayOpenCodePlugin
+export { AgxRelayOpenCodePlugin }
+'''
+
+
+def _opencode_config_dir() -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if xdg:
+        return Path(xdg).expanduser() / "opencode"
+    return Path.home() / ".config" / "opencode"
+
+
+def install_opencode_relay(
+    *,
+    opencode_dir: Path | None = None,
+    state: dict[str, Any] | None = None,
+) -> list[Path]:
+    """Install OpenCode `plugins/agx-relay.ts` and `commands/gemini-web-*.md` for sticky multi-turn relay."""
+    oc_dir = opencode_dir or _opencode_config_dir()
+    plugins_dir = oc_dir / "plugins"
+    cmds_dir = oc_dir / "commands"
+    plugins_dir.mkdir(parents=True, exist_ok=True)
+    cmds_dir.mkdir(parents=True, exist_ok=True)
+
+    st = _load_effective_relay_state(state)
+    presets = build_account_relay_presets(st)
+    written: list[Path] = []
+
+    plugin_p = plugins_dir / "agx-relay.ts"
+    plugin_p.write_text(_OPENCODE_RELAY_PLUGIN_TS, encoding="utf-8")
+    written.append(plugin_p)
+
+    for p in presets:
+        cmd_p = cmds_dir / f"gemini-web-{p['slug']}.md"
+        cmd_p.write_text(_build_opencode_one_click_cmd_md(p), encoding="utf-8")
+        written.append(cmd_p)
+
+    auto_preset = {
+        "slug": "auto",
+        "model_arg": "auto",
+        "effort": "high",
+        "menu_label": "Gemini Web · Auto (Flash Lite)",
+        "short_desc": "Gemini Web · Auto (Flash Lite) — switch this session to the agx relay and optionally forward the trailing task.",
+    }
+    auto_p = cmds_dir / "gemini-web-auto.md"
+    auto_p.write_text(_build_opencode_one_click_cmd_md(auto_preset), encoding="utf-8")
+    written.append(auto_p)
+
+    off_p = cmds_dir / "gemini-web-off.md"
+    off_p.write_text(_build_opencode_off_cmd_md(), encoding="utf-8")
+    written.append(off_p)
+    return written
+
+
+def uninstall_opencode_relay(*, opencode_dir: Path | None = None) -> list[Path]:
+    oc_dir = opencode_dir or _opencode_config_dir()
+    removed: list[Path] = []
+    plugin_p = oc_dir / "plugins" / "agx-relay.ts"
+    if plugin_p.is_file():
+        plugin_p.unlink()
+        removed.append(plugin_p)
+    cmds_dir = oc_dir / "commands"
+    if cmds_dir.is_dir():
+        for p in cmds_dir.glob("gemini-web*.md"):
+            if p.is_file():
+                p.unlink()
+                removed.append(p)
+    return removed
+
+
 def _plugin_staging_dir() -> Path:
     return ga.BASE_DIR / "plugins" / PLUGIN_NAME
 
@@ -1057,6 +1318,18 @@ def _cmd_mcp_agent(args: argparse.Namespace) -> int:
                     return 1
                 print(pal.warn(f"• Claude Code: {exc}"))
 
+        if target in ("all", "opencode") or (target == "all" and _opencode_config_dir().is_dir()):
+            if target == "opencode" or _opencode_config_dir().is_dir():
+                try:
+                    oc_files = install_opencode_relay(state=state)
+                    print(pal.ok(f"✓ Installed OpenCode persistent relay plugin & slash commands ({len(oc_files)} files)"))
+                    ok_any = True
+                except Exception as exc:  # noqa: BLE001
+                    if target == "opencode":
+                        print(pal.error(f"OpenCode relay install failed: {exc}"), file=sys.stderr)
+                        return 1
+                    print(pal.warn(f"• OpenCode: {exc}"))
+
         print("")
         print(pal.header("使用方式（下拉直选当前账号网页模型 + 轻量 Subagent 极省配额转发）"))
         print(i18n.tr("  1. 在聊天框输入 `/gemini-web` 直接从下拉列表中点选（零参数回车即切换）："))
@@ -1075,6 +1348,9 @@ def _cmd_mcp_agent(args: argparse.Namespace) -> int:
         if target in ("all", "claude"):
             removed = uninstall_claude_code_agents()
             print(pal.ok(f"✓ 已移除 Claude Code `gemini-web*` / `gemini-mcp*` 文件 ({len(removed)} 个)"))
+        if target in ("all", "opencode"):
+            removed_oc = uninstall_opencode_relay()
+            print(pal.ok(f"✓ Removed OpenCode `agx-relay` files ({len(removed_oc)})"))
         return 0
 
     # status
@@ -1119,9 +1395,9 @@ def register_mcp_agent_subparser(
     )
     p_ma.add_argument(
         "--target",
-        choices=("all", "agy", "claude"),
+        choices=("all", "agy", "claude", "opencode"),
         default="all",
-        help="目标宿主环境（默认 all 同时安装到 Antigravity 与 Claude Code）",
+        help="目标宿主环境（默认 all 同时安装到 Antigravity、Claude Code 与 OpenCode）",
     )
     p_ma.add_argument("--output", default="", help="配合 build 指定插件输出目录")
     p_ma.add_argument("--no-mcp-merge", action="store_true", help="安装 Claude Code Agent 时不修改 ~/.claude.json")

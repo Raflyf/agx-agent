@@ -102,6 +102,82 @@ def _extract_modified_paths(t_args: dict[str, Any]) -> list[str]:
     return paths
 
 
+def _attach_win32_kill_on_close_job(proc: subprocess.Popen[Any]) -> int | None:
+    """Attach a Windows Job Object with KILL_ON_JOB_CLOSE so child trees (npx/node/pythonw) never orphan."""
+    raw_h = getattr(proc, "_handle", None)
+    if sys.platform != "win32" or not raw_h:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _BASIC_LIMIT(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class _IO_COUNTERS(ctypes.Structure):
+            _fields_ = [("ReadOperationCount", ctypes.c_uint64), ("WriteOperationCount", ctypes.c_uint64),
+                        ("OtherOperationCount", ctypes.c_uint64), ("ReadTransferCount", ctypes.c_uint64),
+                        ("WriteTransferCount", ctypes.c_uint64), ("OtherTransferCount", ctypes.c_uint64)]
+
+        class _EXTENDED_LIMIT(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", _BASIC_LIMIT),
+                ("IoInfo", _IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        k32 = ctypes.windll.kernel32
+        k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        k32.SetInformationJobObject.restype = wintypes.BOOL
+        k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        k32.AssignProcessToJobObject.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+
+        h_job = k32.CreateJobObjectW(None, None)
+        if not h_job:
+            return None
+        info = _EXTENDED_LIMIT()
+        info.BasicLimitInformation.LimitFlags = 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        k32.SetInformationJobObject(h_job, 9, ctypes.byref(info), ctypes.sizeof(info))
+        if k32.AssignProcessToJobObject(h_job, wintypes.HANDLE(int(raw_h))):
+            return int(h_job)
+        k32.CloseHandle(h_job)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _close_win32_job(h_job: int | None) -> None:
+    if sys.platform != "win32" or not h_job:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.windll.kernel32
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        k32.CloseHandle(wintypes.HANDLE(int(h_job)))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class McpStdioClient:
     """Minimal stdlib JSON-RPC 2.0 stdio MCP client."""
 
@@ -119,6 +195,7 @@ class McpStdioClient:
         self.env = dict(env or {})
         self.cwd = cwd
         self._proc: subprocess.Popen[str] | None = None
+        self._win_job: int | None = None
         self._q: queue.Queue[str | None] = queue.Queue()
         self._next_id = 1
         self._lock = threading.Lock()
@@ -143,6 +220,7 @@ class McpStdioClient:
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
         self._proc = subprocess.Popen([self.command, *self.args], **kwargs)
+        self._win_job = _attach_win32_kill_on_close_job(self._proc)
 
         def _reader() -> None:
             assert self._proc and self._proc.stdout
@@ -238,11 +316,27 @@ class McpStdioClient:
         except OSError:
             pass
         try:
-            self._proc.terminate()
-            self._proc.wait(timeout=2.0)
+            if self._proc.poll() is None:
+                self._proc.terminate()
+                self._proc.wait(timeout=2.0)
         except Exception:
             try:
                 self._proc.kill()
+            except Exception:
+                pass
+        if self._win_job is not None:
+            _close_win32_job(self._win_job)
+            self._win_job = None
+        elif sys.platform == "win32" and getattr(self._proc, "pid", None):
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(self._proc.pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                    timeout=5,
+                    check=False,
+                )
             except Exception:
                 pass
         self._proc = None

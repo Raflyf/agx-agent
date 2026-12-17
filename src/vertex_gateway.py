@@ -4548,6 +4548,7 @@ def _cmd_gw_start(args: argparse.Namespace) -> int:
         # Defer writing gateway.pid until readiness is confirmed AND `/health` reports our own child PID
         # so a concurrent EADDRINUSE loser never overwrites a winning gateway's PID file (Issue #16).
         ready = False
+        daemon_pid = proc.pid
         concurrent_pid: int | None = None
         for _ in range(60):
             h_info = probe_gateway_health(urls["base_url"], timeout=0.25)
@@ -4555,6 +4556,12 @@ def _cmd_gw_start(args: argparse.Namespace) -> int:
                 reported_pid = h_info.get("pid")
                 if reported_pid == proc.pid and proc.poll() is None:
                     ready = True
+                    daemon_pid = proc.pid
+                    break
+                if sys.platform == "win32" and isinstance(reported_pid, int) and reported_pid > 0 and proc.poll() is None:
+                    # On Windows .venv, proc.pid is the venv launcher stub while reported_pid is the real Python child.
+                    ready = True
+                    daemon_pid = reported_pid
                     break
                 if isinstance(reported_pid, int) and reported_pid > 0 and reported_pid != proc.pid:
                     concurrent_pid = reported_pid
@@ -4564,6 +4571,7 @@ def _cmd_gw_start(args: argparse.Namespace) -> int:
                     time.sleep(0.05)
                     if proc.poll() is None:
                         ready = True
+                        daemon_pid = proc.pid
                         break
             if proc.poll() is not None:
                 break
@@ -4593,8 +4601,8 @@ def _cmd_gw_start(args: argparse.Namespace) -> int:
             print(pal.error(f"后台 Vertex 网关启动失败，请检查日志: {log_path}"), file=sys.stderr)
             return 1
 
-        ga.write_secret_file(_gw_pid_file(), f"{proc.pid}\n")
-        print(pal.ok(f"✓ Vertex AI 兼容网关已在后台启动 (PID={proc.pid})"))
+        ga.write_secret_file(_gw_pid_file(), f"{daemon_pid}\n")
+        print(pal.ok(f"✓ Vertex AI 兼容网关已在后台启动 (PID={daemon_pid})"))
         print(_format_gateway_card_text(cfg, running=True, show_secrets=bool(args.show_secrets)))
         print(pal.meta(f"日志文件: {log_path}"))
         return 0

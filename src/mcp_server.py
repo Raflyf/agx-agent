@@ -1557,9 +1557,10 @@ def _tool_mcp_model(args: dict[str, Any]) -> dict[str, Any]:
     }
     if relay_on:
         res_obj["protocol_hint"] = (
-            f"Sticky relay active for session_key='{rel['session_key']}': keep forwarding follow-up user turns "
-            "via agx_snapgent_run (for file/command/MCP tasks) or agx_relay_chat (for Q&A), run Orchestrator "
-            "Verification & Triage on disk/runtime before reporting done, until relay_enabled=false."
+            f"Smart sticky relay active for session_key='{rel['session_key']}': handle trivial/localized edits "
+            "(delete a detail, swap a card/text, add an image, CSS tweaks, typos) and everyday quick Q&A directly on host "
+            "for speed; route heavy tasks (analysis, audit, opinions, architecture, refactoring, multi-file builds, complex "
+            "debugging, deep research) to agx_snapgent_run / agx_relay_chat with Orchestrator Verification & Triage until relay_enabled=false."
         )
     return res_obj
 
@@ -2043,8 +2044,9 @@ def _handle_jsonrpc_message(msg: dict[str, Any], *, readonly: bool = False) -> d
                 "instructions": (
                     f"agx MCP connects any AI harness to your authenticated Gemini Web models{mode_note}. "
                     "1) Use `agx_mcp_model(session_key=..., model=..., relay_enabled=True)` to enable/switch Gemini Web relay. "
-                    "Once `relay_enabled=True` for a `session_key`, KEEP forwarding ALL subsequent turns in that conversation "
-                    "to `agx_snapgent_run` (workspace/code/command/MCP tasks) or `agx_relay_chat` (pure Q&A) until the user turns it off (`relay_enabled=False` / `/gemini-web-off`). "
+                    "While `relay_enabled=True`, apply Smart Complexity Routing: handle trivial/localized edits (delete a detail, swap a card/copy, add an image, CSS tweaks, typos) and everyday quick Q&A directly on host for speed; "
+                    "route heavy reasoning tasks (analysis, audit, opinions/suggestions, architecture, refactoring, multi-file builds, complex bugs, deep research) "
+                    "to `agx_snapgent_run` (workspace/code/command/MCP tasks) or `agx_relay_chat` (heavy Q&A/analysis) until `relay_enabled=False` (`/gemini-web-off`). "
                     "2) Poll long tasks via `agx_task_status(task_id=..., wait_seconds=55)`. "
                     "3) Run Orchestrator Verification & Triage on disk/runtime before reporting completion; fix minor localized issues on host or escalate complex bugs to `model='neon', effort='high'`. "
                     "4) If `needs_approval` is returned, show exact details and get user consent before `agx_task_reply(user_confirmed=true)`."

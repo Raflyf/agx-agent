@@ -91,7 +91,7 @@ agx mcp-agent install
 ```
 
 - `/gemini-web`: Interactive model picker (`4 Carbon`, `4 Neon`, `4 Hydrogen`, `Auto`, `Off`).
-- `/gemini-web-neon <task>` / `/gemini-web-hydrogen <task>`: Enables sticky Gemini Web relay for the conversation (`agx_snapgent_run` for coding/file/MCP tasks, `agx_relay_chat` for Q&amp;A), enforces post-write verification &amp; Host Orchestrator Triage, and keeps subsequent turns on Gemini Web automatically until `/gemini-web-off`.
+- `/gemini-web-neon <task>` / `/gemini-web-hydrogen <task>`: Enables smart sticky Gemini Web relay (`Smart Complexity Routing`): trivial/localized edits &amp; everyday quick Q&amp;A run directly on the host for instant response, while analysis, audits, architecture, refactoring, multi-file builds, and complex debugging route to `agx_snapgent_run` / `agx_relay_chat` with post-write verification &amp; Host Orchestrator Triage until `/gemini-web-off`.
 - `/gemini-web-off`: Disable relay forwarding and return directly to the host model.
 - **Auto-start / auto-stop gateway:** When any harness starts `agx mcp-serve`, the local Tri-Protocol Gateway starts automatically via PID leases and exits automatically once all connected harnesses close or are terminated.
 

@@ -106,7 +106,7 @@ class TestSnapgentBridge(unittest.TestCase):
         init_resp = ms._handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
         instr = init_resp["result"]["instructions"]
         self.assertIn("agx_mcp_model", instr)
-        self.assertIn("relay_enabled=True", instr)
+        self.assertIn("Smart Complexity Routing", instr)
         self.assertIn("Orchestrator Verification & Triage", instr)
 
         fake_state = {

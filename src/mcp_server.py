@@ -2124,7 +2124,81 @@ def _handle_jsonrpc_message(msg: dict[str, Any], *, readonly: bool = False) -> d
     }
 
 
+def _gw_lease_dir() -> Path:
+    return ga.BASE_DIR / "gateway_leases"
+
+
+def _gw_run(*args: str) -> None:
+    kw: dict[str, Any] = {}
+    if sys.platform == "win32":
+        kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    env = dict(os.environ)
+    env["AGX_HOME"] = str(ga.BASE_DIR)
+    subprocess.run(
+        [sys.executable, str(ga.get_self_entrypoint_path()), "gateway", *args],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        timeout=60, env=env, **kw,
+    )
+
+
+def _gw_live_leases() -> list[Path]:
+    import vertex_gateway as vg
+
+    live: list[Path] = []
+    for p in _gw_lease_dir().glob("*"):
+        try:
+            if vg._is_pid_alive(int(p.name)):
+                live.append(p)
+                continue
+            p.unlink(missing_ok=True)
+        except (OSError, ValueError):
+            continue
+    return live
+
+
+def _gateway_lease_acquire() -> Path | None:
+    """Harness 启动本 MCP 时自动拉起网关，并登记租约；AGX_GATEWAY_AUTOSTART=0 可关闭。"""
+    import threading
+
+    if os.environ.get("AGX_GATEWAY_AUTOSTART", "1") == "0":
+        return None
+    try:
+        import vertex_gateway as vg
+
+        if not vg.load_gateway_config():
+            return None
+        d = _gw_lease_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        lease = d / str(os.getpid())
+        lease.write_text(str(int(time.time())), encoding="utf-8")
+        _gw_live_leases()
+        threading.Thread(target=lambda: _gw_run("start", "--daemon"), daemon=True).start()
+        return lease
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _gateway_lease_release(lease: Path | None) -> None:
+    """最后一个 harness 退出时停止网关。"""
+    if lease is None:
+        return
+    try:
+        lease.unlink(missing_ok=True)
+        if not _gw_live_leases():
+            _gw_run("stop")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def serve_stdio() -> int:
+    lease = _gateway_lease_acquire()
+    try:
+        return _serve_stdio_loop()
+    finally:
+        _gateway_lease_release(lease)
+
+
+def _serve_stdio_loop() -> int:
     """运行标准 stdio JSON-RPC 2.0 MCP Server（严格保持 stdout 纯净）。"""
     for raw_line in sys.stdin:
         line = raw_line.lstrip("\ufeff").strip()

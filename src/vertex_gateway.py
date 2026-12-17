@@ -4661,9 +4661,39 @@ def _cmd_gw_start(args: argparse.Namespace) -> int:
         stop_flag.set()
 
     prev_term = signal.signal(signal.SIGTERM, _on_sig)
+
+    def _live_lease_count() -> int | None:
+        d = ga.BASE_DIR / "gateway_leases"
+        if not d.is_dir():
+            return None
+        n = 0
+        for p in d.glob("*"):
+            try:
+                if _is_pid_alive(int(p.name)):
+                    n += 1
+                else:
+                    p.unlink(missing_ok=True)
+            except (OSError, ValueError):
+                continue
+        return n
+
+    seen_lease = False
+    idle_checks = 0
+    last_check = 0.0
     try:
         while not stop_flag.is_set():
             stop_flag.wait(0.3)
+            now = time.monotonic()
+            if now - last_check < 3.0:
+                continue
+            last_check = now
+            cnt = _live_lease_count()
+            if cnt:
+                seen_lease, idle_checks = True, 0
+            elif seen_lease and cnt == 0:
+                idle_checks += 1
+                if idle_checks >= 2:
+                    stop_flag.set()
     except KeyboardInterrupt:
         pass
     finally:

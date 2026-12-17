@@ -214,13 +214,23 @@ def _state_flock() -> Iterator[None]:
     with _STATE_LOCK:
         fd: int | None = None
         if _STATE_FLOCK_DEPTH == 0:
-            STATE_LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(str(STATE_LOCK_FILE), os.O_CREAT | os.O_RDWR | _O_BINARY, 0o600)
             try:
-                os.chmod(STATE_LOCK_FILE, 0o600)
-            except OSError:
-                pass
-            fcntl.flock(fd, fcntl.LOCK_EX)
+                STATE_LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(str(STATE_LOCK_FILE), os.O_CREAT | os.O_RDWR | _O_BINARY, 0o600)
+                try:
+                    os.chmod(STATE_LOCK_FILE, 0o600)
+                except OSError:
+                    pass
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            except PermissionError:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    fd = None
+                if not STATE_LOCK_FILE.exists():
+                    raise
         _STATE_FLOCK_DEPTH += 1
         try:
             yield

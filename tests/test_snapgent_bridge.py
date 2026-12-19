@@ -106,8 +106,12 @@ class TestSnapgentBridge(unittest.TestCase):
         init_resp = ms._handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
         instr = init_resp["result"]["instructions"]
         self.assertIn("agx_mcp_model", instr)
-        self.assertIn("Smart Complexity Routing", instr)
+        self.assertIn("Gemini Web-First Routing", instr)
+        self.assertIn("Host Direct Exception", instr)
+        self.assertIn("ordinary light casual conversation/chit-chat", instr)
+        self.assertIn("when in doubt, forward to Gemini Web", instr)
         self.assertIn("Orchestrator Verification & Triage", instr)
+        self.assertNotIn("Smart Complexity Routing", instr)
 
         fake_state = {
             "logged_in": True,
@@ -119,8 +123,17 @@ class TestSnapgentBridge(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
             oc_files = mra.install_opencode_relay(opencode_dir=t / "opencode", state=fake_state)
-            self.assertTrue((t / "opencode" / "plugins" / "agx-relay.ts").is_file())
-            self.assertTrue((t / "opencode" / "commands" / "gemini-web-neon.md").is_file())
+            oc_plugin = (t / "opencode" / "plugins" / "agx-relay.ts").read_text(encoding="utf-8")
+            oc_neon = (t / "opencode" / "commands" / "gemini-web-neon.md").read_text(encoding="utf-8")
+            self.assertIn("GEMINI WEB-FIRST ROUTING", oc_plugin)
+            self.assertIn("HOST DIRECT EXCEPTION (NARROW)", oc_plugin)
+            self.assertIn("ordinary light casual conversation/chit-chat", oc_plugin)
+            self.assertIn("Orchestrator Verification & Triage", oc_plugin)
+            self.assertNotIn("FAST HOST PATH", oc_plugin)
+            self.assertIn("Gemini Web-First Routing", oc_neon)
+            self.assertIn("ordinary light casual conversation/chit-chat", oc_neon)
+            self.assertIn("agx_relay_chat", oc_neon)
+            self.assertIn("agx_snapgent_run", oc_neon)
             self.assertTrue((t / "opencode" / "commands" / "gemini-web-hydrogen.md").is_file())
             self.assertTrue((t / "opencode" / "commands" / "gemini-web-auto.md").is_file())
             self.assertTrue((t / "opencode" / "commands" / "gemini-web-off.md").is_file())
@@ -128,11 +141,20 @@ class TestSnapgentBridge(unittest.TestCase):
             self.assertGreaterEqual(len(oc_files), 6)
 
             mra.install_cursor_relay(cursor_dir=t / "cursor", state=fake_state)
-            self.assertTrue((t / "cursor" / "rules" / "agx-relay.mdc").is_file())
+            cursor_rule = (t / "cursor" / "rules" / "agx-relay.mdc").read_text(encoding="utf-8")
+            self.assertIn("Gemini Web Relay Path (Default)", cursor_rule)
+            self.assertIn("Host Direct Exception (Narrow)", cursor_rule)
+            self.assertIn("ordinary light casual conversation/chit-chat", cursor_rule)
+            self.assertIn("Orchestrator Verification & Triage", cursor_rule)
+            self.assertNotIn("Fast Host Path", cursor_rule)
             self.assertIn("agx", json.loads((t / "cursor" / "mcp.json").read_text(encoding="utf-8"))["mcpServers"])
 
             mra.install_codex_relay(codex_dir=t / "codex", state=fake_state)
-            self.assertTrue((t / "codex" / "prompts" / "gemini-web-neon.md").is_file())
+            codex_neon = (t / "codex" / "prompts" / "gemini-web-neon.md").read_text(encoding="utf-8")
+            self.assertIn("Gemini Web-First Routing", codex_neon)
+            self.assertIn("Host Direct Exception (Narrow)", codex_neon)
+            self.assertIn("ordinary light casual conversation/chit-chat", codex_neon)
+            self.assertNotIn("Fast Host Path", codex_neon)
             self.assertIn("[mcp_servers.agx]", (t / "codex" / "config.toml").read_text(encoding="utf-8"))
 
             gm_files = mra.install_gemini_cli_relay(gemini_dir=t / "gemini")

@@ -198,12 +198,12 @@ def main() -> int:
         r_conv = str(relay_doc.get("conversation_id") or "new")
         msg = (
             f"[Gemini Web Subagent Relay ACTIVE | session_key={safe_key} | web_model={mdl_disp} | effort={eff} | remote_conv={r_conv}] "
-            "SMART COMPLEXITY ROUTING: "
-            "A) FAST HOST PATH (do NOT relay to Gemini Web unless user explicitly asks for Gemini Web): for small/localized edits (removing a detail, updating a card/text, adding an image, CSS tweaks, minor typos, 1-step commands) or simple everyday Q&A, execute directly on the host and end with `✦ Host Direct (fast path)`. "
-            "B) GEMINI WEB RELAY PATH (heavy reasoning: analysis, audit, review/opinions, architecture, refactoring, multi-file builds, complex debugging, deep research): "
+            "GEMINI WEB-FIRST ROUTING (conserve host quota): "
+            "A) GEMINI WEB RELAY PATH (DEFAULT): route ALL substantive user requests (Q&A, explanations, advice, code/UI/content edits, file/command/MCP tasks, analysis, audit, architecture, refactoring, builds, debugging, research) to Gemini Web; when in doubt or ambiguous, forward to Gemini Web. "
             "1) Do NOT call `agx_relay_chat` or poll `agx_task_status` directly in the primary conversation. "
             f"2) Gather only minimal local file/diff context if needed, then delegate to Haiku subagent `gemini-web` passing `host_session_key={safe_key}` and the user's message. "
-            f"3) Orchestrator Verification & Triage: inspect `verified_after_write` / `checks` and verify modified files against disk/runtime; fix minor localized issues on host and re-verify, or escalate complex bugs to Web `4 Neon` (`model='neon', effort='high'`). Output with `✦ Gemini Web · {mdl_disp} ({eff})`."
+            f"3) Orchestrator Verification & Triage: inspect `verified_after_write` / `checks` and verify modified files against disk/runtime; fix minor localized issues on host and re-verify, or escalate complex bugs to Web `4 Neon` (`model='neon', effort='high'`). Output with `✦ Gemini Web · {mdl_disp} ({eff})`. "
+            "B) HOST DIRECT EXCEPTION (NARROW): handle directly on host ONLY for truly trivial micro-actions (tiny typo/one-word tweak, simple status/ping), ordinary light casual conversation/chit-chat, relay-management slash commands, or when user explicitly asks to answer on host; end with `✦ Host Direct (fast path)`."
         )
     else:
         mdl = str(relay_doc.get("model") or "auto-best")
@@ -219,13 +219,13 @@ def main() -> int:
         )
         msg = (
             f"[Gemini Web Subagent Relay ACTIVE | session_key={safe_key} | web_model={mdl_disp} | effort={eff} | remote_conv={r_conv}] "
-            "SMART COMPLEXITY ROUTING: "
-            "A) FAST HOST PATH (do NOT relay to Gemini Web unless user explicitly asks for Gemini Web): for small/localized edits (removing a detail, updating a card/text, adding an image/asset, CSS/spacing tweaks, minor typos, single-block fixes, quick git/CLI cmds) or simple everyday Q&A that needs no deep thinking, execute directly on the host and finish with `✦ Host Direct (fast path)`. "
-            "B) GEMINI WEB RELAY PATH (heavy tasks: analysis, codebase audit, opinions/recommendations, architecture, refactoring, multi-file feature builds, complex debugging, deep research): "
+            "GEMINI WEB-FIRST ROUTING (conserve host quota): "
+            "A) GEMINI WEB RELAY PATH (DEFAULT): route ALL substantive user requests (Q&A, explanations, advice, code/UI/content edits, file/command/MCP tasks, analysis, codebase audit, architecture, refactoring, builds, debugging, research) to Gemini Web; when in doubt or ambiguous, forward to Gemini Web. "
             "1) Do NOT call `agx_relay_chat` or poll `agx_task_status` directly in the primary agent (polling in main context wastes primary quota). "
             f"2) Gather only minimal local file/diff context if needed, then delegate to `flash_lite` subagent (`gemini-web`) passing `host_session_key={safe_key}` and the user's message. {reuse_note} "
             "3) Wait for the subagent's single reply (do not poll) and run Orchestrator Verification & Triage on disk/runtime before reporting done: check `verified_after_write=True` / `checks`, inspect `git status`, and run syntax/test/HTTP checks on modified files; fix minor/localized bugs on host and re-verify, or escalate complex logic/multi-file bugs to Web `4 Neon` (`model='neon', effort='high'`) via `gemini-web`. Present the verified answer with `✦ Gemini Web · "
-            f"{mdl_disp} ({eff})`."
+            f"{mdl_disp} ({eff})`. "
+            "B) HOST DIRECT EXCEPTION (NARROW): handle directly on host ONLY for truly trivial micro-actions (tiny typo/one-word tweak, simple status/ping), ordinary light casual conversation/chit-chat, relay-management commands, or when user explicitly asks to answer on host; finish with `✦ Host Direct (fast path)`."
         )
 
     if is_claude_hook:
@@ -675,8 +675,8 @@ def _build_opencode_one_click_cmd_md(preset: dict[str, str]) -> str:
         "3. If `$ARGUMENTS` is empty, reply with exactly one line:\n"
         f"   `Switched to {clean_menu} — agx relay active (subsequent prompts stay on Gemini Web until /gemini-web-off).`\n"
         "4. If `$ARGUMENTS` carries a task:\n"
-        "   - Use **Smart Complexity Routing**: if `$ARGUMENTS` is clearly trivial (small single-file tweak, typo, quick factual Q&A) and did not specifically ask for Gemini Web reasoning, handle directly on host (`✦ Host Direct`); otherwise route to Gemini Web:\n"
-        "   - Do NOT answer or implement complex tasks yourself on the host model.\n"
+        "   - Use **Gemini Web-First Routing** (conserve host quota): default ALL substantive tasks (Q&A, explanations, code/UI edits, commands, analysis, debugging, builds) to Gemini Web; when in doubt, forward to Gemini Web. Handle directly on host (`✦ Host Direct`) ONLY for truly trivial micro-actions (tiny typo/one-word tweak, simple status/ping), ordinary light casual conversation/chit-chat, relay-management commands, or when user explicitly asks for host:\n"
+        "   - Do NOT answer or implement substantive tasks yourself on the host model.\n"
         "   - Gather any needed local file/skill context.\n"
         "   - Pure Q&A / text task -> call `agx_relay_chat`:\n"
         "     `prompt=$ARGUMENTS, session_key=<session_key>, local_context=<gathered context>, wait_seconds=55`\n"
@@ -801,12 +801,12 @@ function buildInstruction(sessionID: string, providerID: string, userText: strin
   const rConv = String(doc.conversation_id || "new")
   return (
     `${MARKER_ACTIVE} | session_key=${safeKey} | web_model=${mdl} (${eff}) | remote_conv=${rConv}]\n` +
-    "SMART COMPLEXITY ROUTING (active until /gemini-web-off):\n" +
-    "- FAST HOST PATH (handle directly on host, NO Gemini Web call unless user explicitly requests Gemini Web): small/localized edits (delete a detail, swap a card/copy, add an image/icon, CSS/spacing tweak, typo/single-block fix, simple CLI command) or everyday quick Q&A that does not need deep thinking. End with `✦ Host Direct (fast path)`.\n" +
-    "- GEMINI WEB RELAY PATH (heavy tasks: analysis, codebase audit, opinions/recommendations, architecture, refactoring, multi-file builds, complex debugging, deep research):\n" +
-    `  1) Forward via MCP server \`agx\` using session_key="${safeKey}". Coding/file/MCP task -> \`agx_snapgent_run(prompt=<task + minimal context>, cwd=<workspace>, session_key="${safeKey}", include_global_mcps=true, max_steps=25, wait_seconds=35)\`. Heavy Q&A/analysis -> \`agx_relay_chat(prompt=<task>, session_key="${safeKey}", local_context=<optional>, wait_seconds=55)\`.\n` +
+    "GEMINI WEB-FIRST ROUTING (active until /gemini-web-off — conserve host quota):\n" +
+    "- GEMINI WEB RELAY PATH (DEFAULT): route ALL substantive user requests (Q&A, explanations, advice, code/UI/content edits, file/command/MCP tasks, analysis, codebase audit, architecture, refactoring, builds, debugging, research) to Gemini Web. When in doubt or ambiguous, forward to Gemini Web:\n" +
+    `  1) Forward via MCP server \`agx\` using session_key="${safeKey}". Coding/file/command/MCP task -> \`agx_snapgent_run(prompt=<task + minimal context>, cwd=<workspace>, session_key="${safeKey}", include_global_mcps=true, max_steps=25, wait_seconds=35)\`. Pure Q&A/text/analysis -> \`agx_relay_chat(prompt=<task>, session_key="${safeKey}", local_context=<optional>, wait_seconds=55)\`.\n` +
     "  2) Poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal (`completed`, `needs_approval`, `needs_input`, `failed`, `cancelled`).\n" +
-    "  3) Orchestrator Verification & Triage: verify `verified_after_write=True` / `checks` and run local syntax/test/HTTP checks on modified files; fix minor localized bugs on host and re-verify, or escalate complex failures to Web `4 Neon` (`model=\"neon\", effort=\"high\"`). End with `✦ Gemini Web · " + mdl + " (" + eff + ")`."
+    "  3) Orchestrator Verification & Triage: verify `verified_after_write=True` / `checks` and run local syntax/test/HTTP checks on modified files; fix minor localized bugs on host and re-verify, or escalate complex failures to Web `4 Neon` (`model=\"neon\", effort=\"high\"`). End with `✦ Gemini Web · " + mdl + " (" + eff + ")`.\n" +
+    "- HOST DIRECT EXCEPTION (NARROW): handle directly on host ONLY for truly trivial micro-actions (tiny typo/one-word tweak, simple status/ping), ordinary light casual conversation/chit-chat, relay-management commands, or when user explicitly asks for host. End with `✦ Host Direct (fast path)`."
   )
 }
 
@@ -929,13 +929,13 @@ def _build_generic_one_click_cmd_md(preset: dict[str, str], *, harness_label: st
         f"   `session_key=<session_key>, model={json.dumps(preset['model_arg'])}, effort={json.dumps(preset['effort'])}, relay_enabled=true`\n"
         "3. If no trailing task was provided, reply with one line:\n"
         f"   `Switched to {clean_menu} — sticky agx relay active for this conversation until /gemini-web-off.`\n"
-        "4. Apply **Smart Complexity Routing** on this task and subsequent turns until `/gemini-web-off`:\n"
-        "   - **Fast Host Path** (trivial edits like deleting a detail, updating a card/text, adding an image, CSS tweaks, typos, or everyday quick Q&A without explicit Gemini Web request): execute directly on host (`✦ Host Direct (fast path)`).\n"
-        "   - **Gemini Web Relay Path** (analysis, audit, opinions/suggestions, architecture, refactoring, multi-file builds, complex debugging, deep research):\n"
+        "4. Apply **Gemini Web-First Routing** on this task and subsequent turns until `/gemini-web-off` (to conserve host quota):\n"
+        "   - **Gemini Web Relay Path (Default)** — route ALL substantive user requests (Q&A, explanations, code/UI/content edits, file/command/MCP tasks, analysis, audit, architecture, refactoring, builds, debugging, research) to Gemini Web; when in doubt, forward to Gemini Web:\n"
         "     - Workspace/code/command/MCP task -> call `agx_snapgent_run(prompt=<task>, cwd=<workspace>, session_key=<session_key>, include_global_mcps=true, max_steps=25, wait_seconds=35)`.\n"
-        "     - Heavy Q&A/analysis -> call `agx_relay_chat(prompt=<task>, session_key=<session_key>, wait_seconds=55)`.\n"
+        "     - Pure Q&A / text / analysis -> call `agx_relay_chat(prompt=<task>, session_key=<session_key>, wait_seconds=55)`.\n"
         "     - Poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal.\n"
         "     - Orchestrator Verification & Triage: verify `verified_after_write=True` / `checks` and run a local syntax/test/HTTP check on modified files. Fix small localized issues on host and re-verify; escalate complex logic or multi-file bugs to Web `4 Neon` (`model=\"neon\", effort=\"high\"`) and re-verify.\n"
+        "   - **Host Direct Exception (Narrow)** — handle directly on host (`✦ Host Direct (fast path)`) ONLY for truly trivial micro-actions (tiny typo/one-word tweak, simple status/ping), ordinary light casual conversation/chit-chat, relay-management commands, or when the user explicitly asks for the host.\n"
     )
 
 
@@ -965,13 +965,13 @@ def _build_generic_off_cmd_md(*, fallback_key: str) -> str:
 
 
 _CURSOR_STICKY_RULE_MDC = """---
-description: Smart complexity routing and Orchestrator Verification protocol when /gemini-web-* is active in this chat
+description: Gemini Web-first routing and Orchestrator Verification protocol when /gemini-web-* is active in this chat
 alwaysApply: true
 ---
 
 If `/gemini-web-*` (or `agx_mcp_model(relay_enabled=true)`) was activated in this conversation and `/gemini-web-off` has NOT been invoked:
-1. **Fast Host Path:** For trivial/localized tasks (remove a detail, swap a card/label, add an image, CSS tweaks, typos, simple commands) or everyday quick Q&A that needs no deep thinking, execute directly on host (`✦ Host Direct (fast path)`) without calling Gemini Web.
-2. **Gemini Web Relay Path:** For heavy tasks (analysis, audit, advice/opinions, architecture, refactoring, multi-file builds, complex bugs, deep research) or explicit Gemini Web requests, forward via `agx` MCP (`agx_snapgent_run` / `agx_relay_chat`) using the same `session_key`, polling `agx_task_status(task_id=..., wait_seconds=55)` until terminal.
+1. **Gemini Web Relay Path (Default):** To conserve host quota, forward ALL substantive user requests (Q&A, explanations, code/UI/content edits, commands, analysis, audit, refactoring, builds, debugging, research) via `agx` MCP (`agx_snapgent_run` for workspace/code/command/MCP tasks; `agx_relay_chat` for pure Q&A/text) using the same `session_key`, polling `agx_task_status(task_id=..., wait_seconds=55)` until terminal. When in doubt, forward to Gemini Web.
+2. **Host Direct Exception (Narrow):** Handle directly on host (`✦ Host Direct (fast path)`) ONLY for truly trivial micro-actions (tiny typo/one-word tweak, simple status/ping), ordinary light casual conversation/chit-chat, relay-management commands, or when the user explicitly asks to answer on the host.
 3. **Orchestrator Verification & Triage:** Before presenting relayed work, verify `verified_after_write=True` / `checks` and run local syntax/test/HTTP checks; fix minor localized bugs on host or escalate complex failures to `model="neon", effort="high"`.
 """
 

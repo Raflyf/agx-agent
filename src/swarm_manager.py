@@ -1327,6 +1327,241 @@ def _agent_list_agents(swarm_id: str, agent_name: str) -> tuple[bool, str]:
         return True, "\n".join(lines)
 
 
+def latest_swarm_id_for_session(session_key: str) -> str:
+    """Return the most recent non-cancelled swarm id for a session key ('' when none)."""
+    return _latest_swarm_id_for_session(_normalize_session_key(session_key))
+
+
+def build_orchestrator_prompt(
+    user_prompt: str,
+    *,
+    session_key: str,
+    cwd: str = "",
+    max_rounds: int = DEFAULT_MAX_ROUNDS,
+    max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
+    max_steps: int = 30,
+) -> str:
+    """Wrap a host-forwarded task with the Gemini Web swarm orchestrator protocol."""
+    task = str(user_prompt or "").strip()
+    workspace = str(cwd or "").strip() or "<current workspace>"
+    return (
+        "[agx Swarm Orchestrator Mode]\n"
+        "The host forwarded this task to you (Gemini Web) as the swarm orchestrator. You own planning, worker summoning, "
+        "coordination, monitoring, verification, and the final report. The host model will NOT plan or call swarm tools; "
+        "it only forwards the task and verifies your final result on disk/runtime.\n\n"
+        f"Session key: `{session_key}` | workspace: `{workspace}` | worker defaults: max_rounds={max_rounds}, "
+        f"max_concurrency={max_concurrency} | orchestrator max_steps={max_steps}.\n\n"
+        "Coordinator tools (MCP server `swarm_coord`; call them through the fenced json command contract):\n"
+        "- `swarm_coord__add(name, brief, tasks=[...] or n=..., model?, effort?, cwd?, max_rounds?, max_steps?, max_concurrency?, new_swarm?)` "
+        "summon Gemini Web workers. Single worker: name+brief. Group: name+brief+tasks array or n; creates `<name>-1..N` (group mention `@<name>`). "
+        "Pass `new_swarm=true` ONLY on the first add for this task. Use optional model/effort only to override defaults "
+        "(effort: auto|low|medium|high).\n"
+        "- `swarm_coord__post(text)` post to the shared board; `@worker`, group name, or `@all` wakes waiting workers; `@coordinator` reaches you.\n"
+        "- `swarm_coord__read_board(since?, limit?)` read board messages + member statuses (working/waiting/stopped/killed).\n"
+        "- `swarm_coord__wait(since, wait_seconds<=55)` long-poll the board until a new post arrives or timeout; returns messages, next cursor, and member statuses.\n"
+        "- `swarm_coord__model(name, model?, effort?)` switch a waiting/stopped worker's model/effort.\n"
+        "- `swarm_coord__kill(name)` permanently kill one worker (name cannot be reused).\n"
+        "- `swarm_coord__cancel()` cancel the whole swarm and stop its detached worker process.\n\n"
+        "Required workflow:\n"
+        "1. Plan the split; keep the host thin. Summon the roster early with `swarm_coord__add` (first call `new_swarm=true`). "
+        "Give every worker a self-contained brief: goal, owned files/scope, coordination expectations, and instruct it to post "
+        "`[done] @coordinator` with evidence when finished.\n"
+        "2. Post any shared context or sequencing constraints with `swarm_coord__post` (mention only workers that must act).\n"
+        "3. Monitor with repeated `swarm_coord__wait(since=<last board seq>, wait_seconds=55)`; capture `next_since`/`board_head`. "
+        "When a worker posts `[done] @coordinator`, inspect results; reply with `@name` follow-up if incomplete, or let it wait. "
+        "Do not busy-poll; each wait blocks up to 55s server-side (the tool call timeout allows it). Workers can @mention peers directly; only wake peers when needed.\n"
+        "4. If a worker hits `max_rounds` (`stopped`) or fails, kill it if dead/blocked and summon a fresh named worker for the gap, or handle the gap explicitly. "
+        "Wait until every worker is `waiting`/`stopped`/`killed` and all expected `[done]` reports arrived before concluding.\n"
+        "5. Verify worker output yourself with your own workspace/MCP tools (read/grep, git diff/status, compile/syntax, tests or HTTP checks). "
+        "If verification fails, post targeted `@worker` follow-ups and wait again, or fix small gaps yourself and re-verify.\n"
+        "6. End with one concise orchestrator report: swarm_id (from add result), worker names+final statuses, key findings, "
+        "exact modified files, checks actually run with observed pass/fail, and any unresolved issues. Mention any worker errors/blocked limits.\n\n"
+        f"User task:\n{task}"
+    )
+
+
+class SwarmCoordinatorClient:
+    """Virtual MCP client exposing swarm coordinator tools to the Gemini Web orchestrator."""
+
+    tools: list[dict[str, Any]] = [
+        {
+            "name": "add",
+            "description": (
+                "Summon Gemini Web workers into the shared swarm: single worker (name+brief) or a group "
+                "(name+brief+tasks[] or n => <name>-1..N). Set new_swarm=true only for the first add of a task. "
+                "Workers start immediately with a board brief and can coordinate via @name/@all mentions."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Base worker name (lowercase [a-z][a-z0-9_-]{0,31})"},
+                    "brief": {"type": "string", "description": "Worker task brief"},
+                    "tasks": {"type": "array", "items": {"type": "string"}, "description": "Optional task slices creating <name>-1..N"},
+                    "n": {"type": "integer", "minimum": 1, "maximum": 16, "description": "Optional count sharing one brief => <name>-1..N"},
+                    "model": {"type": "string", "description": "Optional worker model override"},
+                    "effort": {"type": "string", "enum": ["auto", "low", "medium", "high"], "description": "Optional thinking effort"},
+                    "cwd": {"type": "string", "description": "Optional worker workspace directory"},
+                    "max_rounds": {"type": "integer", "minimum": 1, "maximum": 30, "description": "Wakeup round cap per worker (default 8)"},
+                    "max_steps": {"type": "integer", "minimum": 1, "maximum": 40, "description": "Tool-call steps per worker round (default 15)"},
+                    "max_concurrency": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Concurrent running workers cap (default 3)"},
+                    "new_swarm": {"type": "boolean", "description": "Create a fresh swarm for this session (first add only)"},
+                    "title": {"type": "string", "description": "Optional swarm title"},
+                    "include_global_mcps": {"type": "boolean", "description": "Also load global MCP servers for workers"},
+                    "all_mcps": {"type": "boolean", "description": "Enable all snapgent MCP servers for workers"},
+                    "include_mcps": {"type": "array", "items": {"type": "string"}, "description": "Extra snapgent MCP servers for workers"},
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "post",
+            "description": "Post a message to the shared swarm board. @worker / group / @all wakes waiting workers; @coordinator reaches the orchestrator.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"text": {"type": "string", "description": "Message text"}},
+                "required": ["text"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "read_board",
+            "description": "Read shared board messages after a sequence cursor (or latest) plus member statuses.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "since": {"type": "integer", "minimum": 0, "description": "Read messages with seq > since"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Max messages"},
+                    "max_chars": {"type": "integer", "minimum": 1000, "maximum": 60000, "description": "Text budget"},
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "wait",
+            "description": "Long-poll the shared board until a new post arrives after since or timeout; returns messages, board cursor, and member statuses.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "since": {"type": "integer", "minimum": 0, "description": "Wait for messages with seq > since"},
+                    "wait_seconds": {"type": "number", "minimum": 0, "maximum": 55, "description": "Max wait seconds (default 25)"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Max messages"},
+                    "max_chars": {"type": "integer", "minimum": 1000, "maximum": 60000, "description": "Text budget"},
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "model",
+            "description": "Switch model/effort of one waiting/stopped worker by name.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Worker name"},
+                    "model": {"type": "string", "description": "Optional new model"},
+                    "effort": {"type": "string", "enum": ["auto", "low", "medium", "high"], "description": "Optional new effort"},
+                },
+                "required": ["name"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "kill",
+            "description": "Permanently kill one worker by name; its name cannot be reused.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"name": {"type": "string", "description": "Worker name"}},
+                "required": ["name"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "cancel",
+            "description": "Cancel the whole active swarm, kill all members, and stop its detached worker process.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+    ]
+
+    def __init__(
+        self,
+        *,
+        session_key: str,
+        state: dict[str, Any],
+        default_model: str = "auto",
+        default_effort: str = "high",
+        default_cwd: str = "",
+        default_max_rounds: int = DEFAULT_MAX_ROUNDS,
+        default_max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
+        default_include_global_mcps: bool = False,
+        default_all_mcps: bool = False,
+        default_include_mcps: list[str] | None = None,
+    ) -> None:
+        import mcp_server as ms
+
+        self.session_key = ms.normalize_relay_session_key(str(session_key or "default").strip() or "default")
+        self.state = state if isinstance(state, dict) else {}
+        self.default_model = str(default_model or "auto").strip() or "auto"
+        self.default_effort = str(default_effort or "high").strip() or "high"
+        self.default_cwd = str(default_cwd or "").strip()
+        self.default_max_rounds = _clamp_int(default_max_rounds, DEFAULT_MAX_ROUNDS, 1, MAX_ROUNDS_LIMIT)
+        self.default_max_concurrency = _clamp_int(default_max_concurrency, DEFAULT_MAX_CONCURRENCY, 1, MAX_CONCURRENCY_LIMIT)
+        self.default_include_global_mcps = bool(default_include_global_mcps)
+        self.default_all_mcps = bool(default_all_mcps)
+        self.default_include_mcps = [str(x).strip() for x in (default_include_mcps or []) if str(x).strip()]
+        self.tools = copy.deepcopy(self.__class__.tools)
+
+    def start(self, timeout: float = 15.0) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+    def _json(self, res: dict[str, Any]) -> tuple[bool, str]:
+        return True, json.dumps(res, ensure_ascii=False, separators=(",", ":"))
+
+    def call_tool(self, tool_name: str, args: dict[str, Any] | None = None, timeout: float = 90.0) -> tuple[bool, str]:
+        try:
+            name = str(tool_name or "").strip()
+            params = dict(args or {})
+            params["session_key"] = self.session_key
+            if name == "add":
+                params["action"] = "add"
+                if self.default_cwd:
+                    params.setdefault("cwd", self.default_cwd)
+                params.setdefault("max_rounds", self.default_max_rounds)
+                params.setdefault("max_concurrency", self.default_max_concurrency)
+                params.setdefault("include_global_mcps", self.default_include_global_mcps)
+                params.setdefault("all_mcps", self.default_all_mcps)
+                if self.default_include_mcps:
+                    params.setdefault("include_mcps", list(self.default_include_mcps))
+                params.setdefault("max_text_chars", 6000)
+                params["_default_model"] = self.default_model
+                params["_default_effort"] = self.default_effort
+                return self._json(swarm_action(params, state=self.state))
+            if name == "post":
+                return self._json(post_message(params))
+            if name == "read_board":
+                params.setdefault("limit", 50)
+                params.setdefault("max_chars", 6000)
+                return self._json(read_board(params))
+            if name == "wait":
+                params.setdefault("wait_seconds", 25.0)
+                params.setdefault("limit", 50)
+                params.setdefault("max_chars", 6000)
+                return self._json(wait_for_board(params))
+            if name == "model":
+                params["action"] = "model"
+                return self._json(swarm_action(params, state=self.state))
+            if name == "kill":
+                params["action"] = "kill"
+                return self._json(swarm_action(params, state=self.state))
+            if name == "cancel":
+                params["action"] = "cancel"
+                return self._json(swarm_action(params, state=self.state))
+            return False, f"Unknown swarm coordinator tool: {tool_name}"
+        except Exception as exc:  # noqa: BLE001
+            return False, f"Swarm coordinator error: {exc}"
+
+
 # ---------------------------------------------------------------------------
 # Detached swarm worker process: schedules agents, delivers board wakeups
 # ---------------------------------------------------------------------------

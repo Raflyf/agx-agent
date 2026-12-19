@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import threading
@@ -268,10 +269,175 @@ class SwarmRoundAndBoardTests(_SwarmTestBase):
             self.assertEqual(timed["messages"], [])
 
 
+class SwarmCoordinatorTests(_SwarmTestBase):
+    def _client(self, **overrides: object) -> sm.SwarmCoordinatorClient:
+        kwargs = {
+            "session_key": "sess_coord",
+            "state": _STATE,
+            "default_model": "auto",
+            "default_effort": "high",
+            "default_cwd": str(self.base_dir),
+            "default_max_rounds": 5,
+            "default_max_concurrency": 2,
+        }
+        kwargs.update(overrides)
+        return sm.SwarmCoordinatorClient(**kwargs)  # type: ignore[arg-type]
+
+    def test_coordinator_client_exposes_tools_and_adds_with_defaults(self) -> None:
+        client = self._client()
+        lookup = sb._format_tool_catalog({"swarm_coord": client})[1]
+        for name in ("add", "post", "read_board", "wait", "model", "kill", "cancel"):
+            self.assertIn(f"swarm_coord__{name}", lookup)
+        with mock.patch.object(sm, "_worker_alive", return_value=True):
+            ok, out = client.call_tool(
+                "add",
+                {
+                    "name": "audit",
+                    "brief": "Review slice",
+                    "tasks": ["frontend", "backend"],
+                    "new_swarm": True,
+                },
+            )
+            self.assertTrue(ok, out)
+            view = json.loads(out)
+            self.assertEqual(view["added"], ["audit-1", "audit-2"])
+            self.assertEqual(view["max_concurrency"], 2)
+            self.assertEqual(view["queue"], ["audit-1", "audit-2"])
+            member = view["members"][0]
+            self.assertEqual(member["model"], "auto")
+            self.assertEqual(member["effort"], "high")
+            self.assertEqual(member["max_rounds"], 5)
+            self.assertEqual(member["cwd"], str(self.base_dir.resolve()))
+            sid = view["swarm_id"]
+            with sm._swarm_flock(sid):
+                swarm = sm._read_swarm_file(sid)
+                assert swarm is not None
+                for m in swarm["members"].values():
+                    m["status"] = "waiting"
+                swarm["queue"] = []
+                sm._write_swarm_unlocked(swarm)
+
+            ok_post, post_out = client.call_tool("post", {"text": "@audit-1 status?"})
+            self.assertTrue(ok_post, post_out)
+            self.assertEqual(json.loads(post_out)["woke"], ["audit-1"])
+            ok_read, read_out = client.call_tool("read_board", {"since": 0, "limit": 5})
+            self.assertTrue(ok_read, read_out)
+            self.assertIn("status?", read_out)
+            head = json.loads(read_out)["board_head"]
+            ok_wait, wait_out = client.call_tool("wait", {"since": head, "wait_seconds": 0.05})
+            self.assertTrue(ok_wait, wait_out)
+            self.assertEqual(json.loads(wait_out)["status"], "timeout")
+            with sm._swarm_flock(sid):
+                swarm = sm._read_swarm_file(sid)
+                assert swarm is not None
+                swarm["members"]["audit-1"]["status"] = "waiting"
+                sm._write_swarm_unlocked(swarm)
+            ok_model, model_out = client.call_tool("model", {"name": "audit-1", "model": "helium", "effort": "medium"})
+            self.assertTrue(ok_model, model_out)
+            m_view = next(m for m in json.loads(model_out)["members"] if m["name"] == "audit-1")
+            self.assertEqual((m_view["model"], m_view["effort"]), ("helium", "medium"))
+            ok_kill, kill_out = client.call_tool("kill", {"name": "audit-2"})
+            self.assertTrue(ok_kill, kill_out)
+            self.assertEqual(json.loads(kill_out)["killed"], "audit-2")
+            ok_cancel, cancel_out = client.call_tool("cancel", {})
+            self.assertTrue(ok_cancel, cancel_out)
+            self.assertEqual(json.loads(cancel_out)["status"], "cancelled")
+
+    def test_coordinator_client_reports_errors_fail_closed(self) -> None:
+        client = self._client(session_key="sess_missing")
+        ok, msg = client.call_tool("unknown_tool", {})
+        self.assertFalse(ok)
+        self.assertIn("Unknown swarm coordinator tool", msg)
+        ok, msg = client.call_tool("post", {"text": "hello"})
+        self.assertFalse(ok)
+        self.assertIn("Swarm coordinator error", msg)
+
+    def test_build_orchestrator_prompt_carries_protocol_and_task(self) -> None:
+        prompt = sm.build_orchestrator_prompt(
+            "Audit repo X",
+            session_key="sess_prompt",
+            cwd="D:/ws",
+            max_rounds=6,
+            max_concurrency=2,
+            max_steps=35,
+        )
+        self.assertIn("[agx Swarm Orchestrator Mode]", prompt)
+        self.assertIn("swarm_coord__add", prompt)
+        self.assertIn("swarm_coord__wait", prompt)
+        self.assertIn("max_rounds=6", prompt)
+        self.assertIn("max_concurrency=2", prompt)
+        self.assertIn("max_steps=35", prompt)
+        self.assertIn("Audit repo X", prompt)
+
+    def test_swarm_orchestrate_tool_forwards_thin_host_config(self) -> None:
+        captured: dict[str, object] = {}
+
+        def _fake_relay_chat(args: dict) -> dict:
+            captured.update(args)
+            return {"status": "running", "task_id": "gt_fake"}
+
+        with mock.patch.object(ms, "_tool_relay_chat", side_effect=_fake_relay_chat):
+            res = ms._tool_swarm_orchestrate(
+                {
+                    "prompt": "Fix the failing tests",
+                    "session_key": "sess_host",
+                    "cwd": str(self.base_dir),
+                    "max_steps": 35,
+                    "max_rounds": 6,
+                    "max_concurrency": 2,
+                    "local_context": "pytest -q fails",
+                    "wait_seconds": 1,
+                }
+            )
+        self.assertEqual(res["task_id"], "gt_fake")
+        cfg = captured["_snapgent_cfg"]
+        assert isinstance(cfg, dict)
+        self.assertTrue(cfg["swarm_orchestrator"])
+        self.assertEqual(cfg["max_steps"], 35)
+        self.assertEqual(cfg["max_rounds"], 6)
+        self.assertEqual(cfg["max_concurrency"], 2)
+        self.assertEqual(cfg["cwd"], str(Path(self.base_dir).resolve()))
+        self.assertEqual(captured["session_key"], ms.normalize_relay_session_key("sess_host"))
+        prompt = str(captured["prompt"])
+        self.assertIn("[agx Swarm Orchestrator Mode]", prompt)
+        self.assertIn("Fix the failing tests", prompt)
+        self.assertEqual(captured["local_context"], "pytest -q fails")
+        with self.assertRaises(ValueError):
+            ms._tool_swarm_orchestrate({"prompt": "  "})
+
+    def test_build_snapgent_extra_clients_only_for_orchestrator(self) -> None:
+        self.assertIsNone(
+            ms._build_snapgent_extra_clients(
+                {}, relay_session_key="sess_x", state=_STATE, model="auto", effort="high"
+            )
+        )
+        extras = ms._build_snapgent_extra_clients(
+            {"swarm_orchestrator": True, "cwd": str(self.base_dir), "max_rounds": 4, "max_concurrency": 2},
+            relay_session_key="sess_x",
+            state=_STATE,
+            model="auto",
+            effort="high",
+        )
+        assert extras is not None
+        self.assertEqual(set(extras), {"swarm_coord"})
+        coord = extras["swarm_coord"]
+        self.assertIsInstance(coord, sm.SwarmCoordinatorClient)
+        self.assertEqual(coord.session_key, ms.normalize_relay_session_key("sess_x"))
+        self.assertEqual(coord.default_max_rounds, 4)
+        self.assertEqual(coord.default_max_concurrency, 2)
+        self.assertEqual(coord.default_cwd, str(self.base_dir))
+
+
 class SwarmWiringTests(_SwarmTestBase):
     def test_mcp_tools_registered_and_handlers_present(self) -> None:
         names = {t["name"] for t in ms.TOOL_DEFINITIONS}
-        for expected in ("agx_swarm", "agx_swarm_post", "agx_swarm_read_board", "agx_swarm_wait"):
+        for expected in (
+            "agx_swarm_orchestrate",
+            "agx_swarm",
+            "agx_swarm_post",
+            "agx_swarm_read_board",
+            "agx_swarm_wait",
+        ):
             self.assertIn(expected, names)
             self.assertIn(expected, ms._TOOL_HANDLERS)
         swarm_def = next(t for t in ms.TOOL_DEFINITIONS if t["name"] == "agx_swarm")

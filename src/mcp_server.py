@@ -535,6 +535,35 @@ def _derive_terminal_status(ok: bool, prompts: list[dict[str, Any]], cancelled: 
     return "completed"
 
 
+def _build_snapgent_extra_clients(
+    sg_cfg: dict[str, Any],
+    *,
+    relay_session_key: str,
+    state: dict[str, Any],
+    model: str,
+    effort: str,
+) -> dict[str, Any] | None:
+    """Build virtual MCP clients injected into a snapgent run (currently the swarm orchestrator)."""
+    if not sg_cfg.get("swarm_orchestrator"):
+        return None
+    import swarm_manager as sm
+
+    return {
+        "swarm_coord": sm.SwarmCoordinatorClient(
+            session_key=str(relay_session_key or sg_cfg.get("session_key") or "default"),
+            state=state,
+            default_model=str(model or "auto"),
+            default_effort=str(effort or "high"),
+            default_cwd=str(sg_cfg.get("cwd") or ""),
+            default_max_rounds=int(sg_cfg.get("max_rounds") or sm.DEFAULT_MAX_ROUNDS),
+            default_max_concurrency=int(sg_cfg.get("max_concurrency") or sm.DEFAULT_MAX_CONCURRENCY),
+            default_include_global_mcps=bool(sg_cfg.get("worker_include_global_mcps", False)),
+            default_all_mcps=bool(sg_cfg.get("worker_all_mcps", False)),
+            default_include_mcps=list(sg_cfg.get("worker_include_mcps") or []),
+        )
+    }
+
+
 def run_detached_worker(task_id: str, worker_token: str) -> int:
     """独立后台 Worker 入口（由 `agx _mcp-worker <task_id> <token>` 调用）。"""
     tid = _validate_task_id(task_id)
@@ -666,6 +695,13 @@ def run_detached_worker(task_id: str, worker_token: str) -> int:
                         cur["updated_at"] = _utc_now_iso()
                         _write_task_unlocked(tid, cur)
 
+            extra_clients = _build_snapgent_extra_clients(
+                sg_cfg,
+                relay_session_key=str(task.get("relay_session_key") or ""),
+                state=state,
+                model=str(req_cfg.get("model") or "auto"),
+                effort=str(req_cfg.get("effort") or "high"),
+            )
             sg_res = snapgent_bridge.run_snapgent_loop(
                 prompt_text,
                 cwd=str(sg_cfg.get("cwd") or ""),
@@ -686,6 +722,7 @@ def run_detached_worker(task_id: str, worker_token: str) -> int:
                 timeout_per_turn=int(req_cfg.get("timeout") or ga._get_effective_stream_timeout()),
                 on_step=_on_sg_step,
                 cancel_event=cancel_event,
+                extra_clients=extra_clients,
             )
             with _task_flock(tid):
                 cur = _read_task_unlocked(tid)
@@ -706,9 +743,19 @@ def run_detached_worker(task_id: str, worker_token: str) -> int:
                 mods = list(sg_res.get("modified_files") or [])
                 v_after = bool(sg_res.get("verified_after_write", False))
                 v_checks = list(sg_res.get("verification_checks") or [])
+                swarm_hdr = ""
+                if sg_cfg.get("swarm_orchestrator"):
+                    try:
+                        import swarm_manager as sm
+
+                        sid_found = sm.latest_swarm_id_for_session(str(task.get("relay_session_key") or ""))
+                        if sid_found:
+                            swarm_hdr = f" swarm={sid_found}"
+                    except Exception:  # noqa: BLE001
+                        pass
                 hdr = (
                     f"[snapgent steps={sg_res.get('steps', 0)}, tool_calls={sg_res.get('tool_calls', 0)}, "
-                    f"verified_after_write={v_after}, checks={v_checks}, modified_files={mods}]\n\n"
+                    f"verified_after_write={v_after}, checks={v_checks}, modified_files={mods}]{swarm_hdr}\n\n"
                 )
                 txt = hdr + str(sg_res.get("text") or "")
                 cur["text"] = txt
@@ -2111,6 +2158,39 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         },
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     },
+    {
+        "name": "agx_swarm_orchestrate",
+        "description": (
+            "Thin host relay into a Gemini Web swarm orchestrator: forward the task once; Gemini Web itself plans, "
+            "summons Gemini Web workers via `swarm_coord` tools (add/post/read_board/wait/model/kill/cancel with Antigravity "
+            "`/swarm` semantics), monitors the shared board, verifies worker output with workspace tools, and returns one "
+            "concise report (swarm_id, files, checks). Host only forwards, then runs final disk/runtime verification."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "必填：用户任务原文（主机不做规划，仅转发）"},
+                "session_key": {"type": "string", "default": "default", "description": "宿主会话标识（同时决定 swarm/relay 会话）"},
+                "cwd": {"type": "string", "description": "可选：工作区目录（默认当前目录）"},
+                "model": {"type": "string", "description": "可选：覆盖 orchestrator/默认 worker 模型"},
+                "effort": {"type": "string", "enum": ["auto", "low", "medium", "high"], "description": "可选：思考强度"},
+                "feature_mode": {"type": "string", "enum": ["auto", "remy", "janus", "vesper", "chat"], "description": "可选：Agent 子模式"},
+                "max_steps": {"type": "integer", "minimum": 5, "maximum": 60, "default": 30, "description": "orchestrator 单次运行最大工具调用步数"},
+                "max_rounds": {"type": "integer", "minimum": 1, "maximum": 30, "default": 8, "description": "默认每个 worker 最大唤醒轮数"},
+                "max_concurrency": {"type": "integer", "minimum": 1, "maximum": 8, "default": 3, "description": "默认同时运行的 worker 上限"},
+                "all_mcps": {"type": "boolean", "default": False, "description": "启用 snapgent 配置里的全部 MCP"},
+                "include_global_mcps": {"type": "boolean", "default": False, "description": "同时加载全局 MCP 配置"},
+                "include_mcps": {"type": "array", "items": {"type": "string"}, "description": "额外启用的 MCP 名称"},
+                "local_context": {"type": "string", "description": "可选：主机附带的最小本地上下文"},
+                "reset_context": {"type": "boolean", "default": False, "description": "重置远端会话上下文"},
+                "wait_seconds": {"type": "number", "minimum": 0, "maximum": 55, "default": 25, "description": "初始等待秒数（超长任务返回 running + task_id）"},
+                "timeout": {"type": "integer", "minimum": 30, "maximum": 3600, "default": 600, "description": "后台流式空闲超时秒数"},
+            },
+            "required": ["prompt"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
+    },
 ]
 
 MCP_TOOLS = TOOL_DEFINITIONS
@@ -2179,6 +2259,50 @@ def _tool_swarm(args: dict[str, Any]) -> dict[str, Any]:
     return sm.swarm_action(forwarded, state=state)
 
 
+def _tool_swarm_orchestrate(args: dict[str, Any]) -> dict[str, Any]:
+    """Thin host relay: Gemini Web becomes the swarm orchestrator, host only forwards and later verifies."""
+    import swarm_manager as sm
+
+    user_prompt = str(args.get("prompt") or "").strip()
+    if not user_prompt:
+        raise ValueError(i18n.tr("缺少必填参数 `prompt`。"))
+    try:
+        max_steps = max(5, min(int(args.get("max_steps") or 30), 60))
+        max_rounds = max(1, min(int(args.get("max_rounds") or sm.DEFAULT_MAX_ROUNDS), sm.MAX_ROUNDS_LIMIT))
+        max_concurrency = max(1, min(int(args.get("max_concurrency") or sm.DEFAULT_MAX_CONCURRENCY), sm.MAX_CONCURRENCY_LIMIT))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("max_steps, max_rounds, and max_concurrency must be integers.") from exc
+    raw_sk = str(args.get("session_key") or "default").strip() or "default"
+    sk = normalize_relay_session_key(raw_sk)
+    cwd = str(Path(str(args.get("cwd") or "").strip() or os.getcwd()).expanduser().resolve())
+    composed_prompt = sm.build_orchestrator_prompt(
+        user_prompt,
+        session_key=sk,
+        cwd=cwd,
+        max_rounds=max_rounds,
+        max_concurrency=max_concurrency,
+        max_steps=max_steps,
+    )
+    forwarded = dict(args)
+    forwarded["prompt"] = composed_prompt
+    forwarded["session_key"] = sk
+    forwarded["cwd"] = cwd
+    forwarded["_snapgent_cfg"] = {
+        "cwd": cwd,
+        "max_steps": max_steps,
+        "all_mcps": bool(args.get("all_mcps", False)),
+        "include_global_mcps": bool(args.get("include_global_mcps", False)),
+        "include_mcps": [str(x) for x in (args.get("include_mcps") or []) if str(x).strip()],
+        "swarm_orchestrator": True,
+        "max_rounds": max_rounds,
+        "max_concurrency": max_concurrency,
+        "worker_include_global_mcps": bool(args.get("include_global_mcps", False)),
+        "worker_all_mcps": bool(args.get("all_mcps", False)),
+        "worker_include_mcps": [str(x) for x in (args.get("include_mcps") or []) if str(x).strip()],
+    }
+    return _tool_relay_chat(forwarded)
+
+
 def _tool_swarm_post(args: dict[str, Any]) -> dict[str, Any]:
     import swarm_manager as sm
 
@@ -2208,6 +2332,7 @@ _TOOL_HANDLERS = {
     "agx_mcp_model": _tool_mcp_model,
     "agx_relay_chat": _tool_relay_chat,
     "agx_snapgent_run": _tool_snapgent_run,
+    "agx_swarm_orchestrate": _tool_swarm_orchestrate,
     "agx_swarm": _tool_swarm,
     "agx_swarm_post": _tool_swarm_post,
     "agx_swarm_read_board": _tool_swarm_read_board,
@@ -2251,10 +2376,11 @@ def _handle_jsonrpc_message(msg: dict[str, Any], *, readonly: bool = False) -> d
                     "2) Poll long tasks via `agx_task_status(task_id=..., wait_seconds=55)`. "
                     "3) Run Orchestrator Verification & Triage on disk/runtime before reporting completion; fix minor localized issues on host or escalate complex bugs to `model='neon', effort='high'`. "
                     "4) If `needs_approval` is returned, show exact details and get user consent before `agx_task_reply(user_confirmed=true)`. "
-                    "5) Swarm mode (Antigravity `/swarm` semantics): keep the host as coordinator only — add Gemini Web workers with "
-                    "`agx_swarm(action='add', session_key=..., name=..., brief=..., tasks=[...] or n=...)`, post work with `agx_swarm_post(text='@name ...')`, "
-                    "follow the shared board with `agx_swarm_read_board` / `agx_swarm_wait`; waiting workers cost nothing, wake on @name/@all mentions, "
-                    "message each other directly, and report final results to `@coordinator` for host verification."
+                    "5) Swarm mode (Antigravity `/swarm` semantics): the host is ONLY a thin forwarder — for swarm/parallel-worker asks call "
+                    "`agx_swarm_orchestrate(prompt=..., session_key=..., cwd=..., wait_seconds=35)` and poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal. "
+                    "Gemini Web itself becomes the orchestrator: it plans, summons workers (`swarm_coord` add/post/read_board/wait/model/kill/cancel), "
+                    "monitors the shared board, verifies worker output, and returns a report with swarm_id/files/checks; host then runs final disk/runtime verification. "
+                    "Direct `agx_swarm`/`agx_swarm_post`/`agx_swarm_read_board`/`agx_swarm_wait` are only for explicit user inspection/control."
                 ),
             },
         }

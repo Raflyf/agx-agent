@@ -427,12 +427,37 @@ class SwarmCoordinatorTests(_SwarmTestBase):
         self.assertEqual(coord.default_max_concurrency, 2)
         self.assertEqual(coord.default_cwd, str(self.base_dir))
 
+    def test_swarm_mode_defaults_and_persists_per_session(self) -> None:
+        read = ms._tool_swarm_mode({"session_key": "sess_mode"})
+        self.assertEqual(read["mode"], "gemini_web")
+        self.assertFalse(read["updated"])
+        self.assertEqual(read["options"], ["gemini_web", "host"])
+        switched = ms._tool_swarm_mode({"session_key": "sess_mode", "mode": "host"})
+        self.assertEqual(switched["mode"], "host")
+        self.assertTrue(switched["updated"])
+        reread = ms._tool_swarm_mode({"session_key": "sess_mode"})
+        self.assertEqual(reread["mode"], "host")
+        # Other sessions keep the default orchestrator.
+        other = ms._tool_swarm_mode({"session_key": "sess_other"})
+        self.assertEqual(other["mode"], "gemini_web")
+        back = ms._tool_swarm_mode({"session_key": "sess_mode", "mode": "gemini_web"})
+        self.assertEqual(back["mode"], "gemini_web")
+        with self.assertRaises(ValueError):
+            ms._tool_swarm_mode({"session_key": "sess_mode", "mode": "bogus"})
+
+    def test_swarm_orchestrate_rejects_host_mode_orchestrator(self) -> None:
+        ms._tool_swarm_mode({"session_key": "sess_hostmode", "mode": "host"})
+        with mock.patch.object(ms, "_tool_relay_chat", side_effect=AssertionError("must not forward")):
+            with self.assertRaises(RuntimeError):
+                ms._tool_swarm_orchestrate({"prompt": "Audit repo", "session_key": "sess_hostmode"})
+
 
 class SwarmWiringTests(_SwarmTestBase):
     def test_mcp_tools_registered_and_handlers_present(self) -> None:
         names = {t["name"] for t in ms.TOOL_DEFINITIONS}
         for expected in (
             "agx_swarm_orchestrate",
+            "agx_swarm_mode",
             "agx_swarm",
             "agx_swarm_post",
             "agx_swarm_read_board",

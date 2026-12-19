@@ -26,8 +26,10 @@
 3. **Adaptive Long-Poll &amp; Token-Saving Relay**
    - Raised `MAX_WAIT_SECONDS` from `25s` to `55s` for `agx_task_status` and added adaptive `schedule` backoff in `agx-relay` subagents (`35s` -> `55s` / `60s` sleep) to avoid rapid polling turns during long coding generations.
 
-4. **Gemini Web Swarm Mode (`agx_swarm_orchestrate`)**
-   - Antigravity `/swarm` semantics on top of the Gemini Web relay with a **thin host**: the host only forwards the task via `agx_swarm_orchestrate` and later verifies the final result on disk/runtime; **Gemini Web itself becomes the orchestrator** — it plans the split, summons multiple independent Gemini Web workers (each with its own remote conversation and local workspace/MCP tools), monitors the shared board, and verifies worker output before returning one report.
+4. **Gemini Web Swarm Mode (two selectable orchestrators: `gemini_web` default or `host`)**
+   - Antigravity `/swarm` semantics on top of the Gemini Web relay. Per-session preference is read/set via `agx_swarm_mode(session_key=..., mode="gemini_web"|"host")` (also echoed as `swarm_orchestrator` in `agx_mcp_model`).
+   - `gemini_web` (default, **thin host**): the host only forwards the task via `agx_swarm_orchestrate` and later verifies the final result on disk/runtime; **Gemini Web itself becomes the orchestrator** — it plans the split, summons multiple independent Gemini Web workers (each with its own remote conversation and local workspace/MCP tools), monitors the shared board, and verifies worker output before returning one report.
+   - `host`: the host itself orchestrates directly through `agx_swarm` / `agx_swarm_post` / `agx_swarm_read_board` / `agx_swarm_wait`; Gemini Web workers only execute the slices.
    - Workers coordinate through `swarm_coord` tools (`add` / `post` / `read_board` / `wait` / `model` / `kill` / `cancel`) and a shared append-only board with `@name` / `@all` mention wakeups. Waiting workers cost nothing until named, agent-to-agent collaboration uses `swarm__post_message` / `swarm__read_board` / `swarm__list_agents`, and every worker round is bounded (`max_rounds`, `max_steps`) with a thread-pool cap (`max_concurrency`, default 3, max 8). `kill` is permanent; `cancel` stops the detached worker and all members.
    - Host control tools `agx_swarm` (`status` / `models` / `add` / `model` / `kill` / `title` / `cancel`), `agx_swarm_post`, `agx_swarm_read_board`, `agx_swarm_wait` remain available for explicit inspection/manual control. State lives under `~/.config/agx/mcp_swarms/`.
 
@@ -85,15 +87,25 @@ Useful flags:
 - `--all-mcps` / `--mcp <name>`: Enable extra servers from `snapgent` `config.json` (e.g. `figcraft`, `rea`, `word`).
 - `--config <path>`: Explicit path to `snapgent` `config.json` (or set env `AGX_SNAPGENT_CONFIG`).
 
-### 3. Gemini Web Swarm Mode (MCP `agx_swarm_orchestrate`)
+### 3. Gemini Web Swarm Mode (`agx_swarm_mode` + `agx_swarm_orchestrate`)
 
-Keep the host thin: forward the task once, let **Gemini Web act as the orchestrator** (plan, summon workers, monitor the board, verify output, report back), then verify the final result on the host:
+Swarm mode offers two orchestrator choices per session (default `gemini_web`); inspect or switch any time:
+
+```text
+agx_swarm_mode(session_key="<host session>")                          # query current mode
+agx_swarm_mode(session_key="<host session>", mode="host")             # host orchestrates directly
+agx_swarm_mode(session_key="<host session>", mode="gemini_web")       # Gemini Web orchestrates (default)
+```
+
+**Option A — `gemini_web` (default, thin host):** forward the task once, let **Gemini Web act as the orchestrator** (plan, summon workers, monitor the board, verify output, report back), then verify the final result on the host:
 
 ```text
 agx_swarm_orchestrate(prompt="<user task>", session_key="<host session>", cwd="<workspace>", wait_seconds=35)
 # -> running + task_id; poll until terminal:
 agx_task_status(task_id="gt_...", wait_seconds=55)
 ```
+
+`agx_swarm_orchestrate` refuses to forward while the session mode is `host`; switch back to `gemini_web` first.
 
 Inside that run Gemini Web gets coordinator MCP tools (`swarm_coord__add`, `swarm_coord__post`, `swarm_coord__read_board`, `swarm_coord__wait`, `swarm_coord__model`, `swarm_coord__kill`, `swarm_coord__cancel`) and runs the full swarm protocol itself:
 
@@ -109,7 +121,8 @@ swarm_coord__cancel()                                             # stop swarm +
 - `add` creates (or joins) the active swarm for the session; `new_swarm=true` forces a fresh one. Single worker: `name` + `brief`; group: `name` + `brief` + `tasks=[...]` or `n=N` (workers `<name>-1..N`, group-mentionable as `@<name>`).
 - Workers wake on `@name`, group name, or `@all`; `@coordinator` reaches the orchestrator. Waiting/stopped workers sleep at zero cost. `max_rounds` (default 8, max 30) caps a worker's wakeup rounds; hitting the cap sets it `stopped` (mention blocked).
 - Manual effort tiers stay `auto` / `low` / `medium` / `high`; model/effort switches are only allowed while a worker is `waiting` or `stopped`.
-- Host control tools (`agx_swarm`, `agx_swarm_post`, `agx_swarm_read_board`, `agx_swarm_wait`) remain for explicit status/inspection or manual stop.
+- **Option B — `host`:** in `host` mode the host itself plans and monitors directly via `agx_swarm(action="add", ...)`, `agx_swarm_post`, `agx_swarm_read_board`, `agx_swarm_wait`, then verifies the final result; Gemini Web workers only execute.
+- Host control tools (`agx_swarm`, `agx_swarm_post`, `agx_swarm_read_board`, `agx_swarm_wait`) remain available in both modes for explicit status/inspection or manual stop.
 
 ---
 
@@ -137,7 +150,7 @@ agx mcp-agent install
 
 | Feature | Command | Details |
 |---|---|---|
-| **Stdio MCP Server** | `agx mcp-serve` | Exposes `agx_auth_status`, `agx_conversations_list`, `agx_conversation_read`, `agx_task_start`, `agx_task_status`, `agx_task_reply`, `agx_task_cancel`, `agx_mcp_model`, `agx_relay_chat`, `agx_snapgent_run`, `agx_swarm_orchestrate`, `agx_swarm`, `agx_swarm_post`, `agx_swarm_read_board`, `agx_swarm_wait` |
+| **Stdio MCP Server** | `agx mcp-serve` | Exposes `agx_auth_status`, `agx_conversations_list`, `agx_conversation_read`, `agx_task_start`, `agx_task_status`, `agx_task_reply`, `agx_task_cancel`, `agx_mcp_model`, `agx_relay_chat`, `agx_snapgent_run`, `agx_swarm_orchestrate`, `agx_swarm_mode`, `agx_swarm`, `agx_swarm_post`, `agx_swarm_read_board`, `agx_swarm_wait` |
 | **Remote Streamable HTTP MCP** | `agx mcp-http start --daemon` | Local `127.0.0.1:18088` + Tailscale Funnel HTTPS support + HMAC `agt1` tokens |
 | **Tri-Protocol API Gateway** | `agx gateway start --daemon` | OpenAI (`/v1/chat/completions`, `/v1/responses`), Anthropic (`/v1/messages`), Gemini/Vertex (`:streamGenerateContent`) on `127.0.0.1:18080` |
 | **IDE Connectors** | `agx connect opencode --write` / `agx connect codex --write` | Register `agx` models directly in OpenCode or Codex CLI |

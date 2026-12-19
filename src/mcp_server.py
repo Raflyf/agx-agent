@@ -101,6 +101,31 @@ def normalize_relay_session_key(raw_key: str) -> str:
     return f"s_{digest}"
 
 
+SWARM_ORCHESTRATOR_DEFAULT = "gemini_web"
+SWARM_ORCHESTRATOR_MODES = ("gemini_web", "host")
+_SWARM_ORCHESTRATOR_ALIASES = {
+    "gemini_web": "gemini_web",
+    "gemini-web": "gemini_web",
+    "gemini": "gemini_web",
+    "web": "gemini_web",
+    "default": "gemini_web",
+    "host": "host",
+    "local": "host",
+}
+
+
+def _normalize_swarm_orchestrator_mode(raw: Any) -> str:
+    key = str(raw or "").strip().lower()
+    if key not in _SWARM_ORCHESTRATOR_ALIASES:
+        raise ValueError(i18n.tr("`mode` 仅支持: gemini_web, host。"))
+    return _SWARM_ORCHESTRATOR_ALIASES[key]
+
+
+def _get_swarm_orchestrator_mode(rel: dict[str, Any]) -> str:
+    raw = str(rel.get("swarm_orchestrator") or SWARM_ORCHESTRATOR_DEFAULT).strip().lower()
+    return raw if raw in SWARM_ORCHESTRATOR_MODES else SWARM_ORCHESTRATOR_DEFAULT
+
+
 def _relay_json_path(session_key: str) -> Path:
     sk = normalize_relay_session_key(session_key)
     return _relays_dir() / f"{sk}.json"
@@ -1636,6 +1661,7 @@ def _tool_mcp_model(args: dict[str, Any]) -> dict[str, Any]:
         "logged_in": bool(state.get("logged_in")),
         "session_key": rel["session_key"],
         "relay_enabled": relay_on,
+        "swarm_orchestrator": _get_swarm_orchestrator_mode(rel),
         "active_model": eff_model,
         "active_model_display": eff_display,
         "active_effort": eff_effort,
@@ -2161,10 +2187,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "agx_swarm_orchestrate",
         "description": (
-            "Thin host relay into a Gemini Web swarm orchestrator: forward the task once; Gemini Web itself plans, "
-            "summons Gemini Web workers via `swarm_coord` tools (add/post/read_board/wait/model/kill/cancel with Antigravity "
-            "`/swarm` semantics), monitors the shared board, verifies worker output with workspace tools, and returns one "
-            "concise report (swarm_id, files, checks). Host only forwards, then runs final disk/runtime verification."
+            "Thin host relay into a Gemini Web swarm orchestrator (only when session swarm_orchestrator=gemini_web, the default): "
+            "forward the task once; Gemini Web itself plans, summons Gemini Web workers via `swarm_coord` tools "
+            "(add/post/read_board/wait/model/kill/cancel with Antigravity `/swarm` semantics), monitors the shared board, "
+            "verifies worker output with workspace tools, and returns one concise report (swarm_id, files, checks). "
+            "Host only forwards, then runs final disk/runtime verification. In `host` orchestrator mode use the direct "
+            "`agx_swarm*` tools instead."
         ),
         "inputSchema": {
             "type": "object",
@@ -2190,6 +2218,28 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
+    },
+    {
+        "name": "agx_swarm_mode",
+        "description": (
+            "Query or set the per-session swarm orchestrator preference: `gemini_web` (default; host thin-forwards via "
+            "`agx_swarm_orchestrate`, Gemini Web plans/summons/monitors/verifies, host only final-verifies) or `host` "
+            "(host plans and monitors directly via `agx_swarm` / `agx_swarm_post` / `agx_swarm_read_board` / `agx_swarm_wait`; "
+            "Gemini Web workers only execute). Omit mode to read current preference."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_key": {"type": "string", "default": "default", "description": "宿主会话标识"},
+                "mode": {
+                    "type": "string",
+                    "enum": ["gemini_web", "host"],
+                    "description": "可选：设置模式（省略即查询当前值）",
+                },
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     },
 ]
 
@@ -2259,6 +2309,25 @@ def _tool_swarm(args: dict[str, Any]) -> dict[str, Any]:
     return sm.swarm_action(forwarded, state=state)
 
 
+def _tool_swarm_mode(args: dict[str, Any]) -> dict[str, Any]:
+    """Read or set the per-session swarm orchestrator preference (`gemini_web` default or `host`)."""
+    raw_sk = str(args.get("session_key") or "default").strip() or "default"
+    raw_mode = args.get("mode")
+    mode_arg = _normalize_swarm_orchestrator_mode(raw_mode) if raw_mode is not None else None
+    with _relay_flock(raw_sk) as sk:
+        rel = _read_relay_unlocked(sk)
+        if mode_arg is not None:
+            rel["swarm_orchestrator"] = mode_arg
+            _write_relay_unlocked(sk, rel)
+        return {
+            "session_key": sk,
+            "mode": _get_swarm_orchestrator_mode(rel),
+            "options": list(SWARM_ORCHESTRATOR_MODES),
+            "updated": mode_arg is not None,
+            "relay_enabled": bool(rel.get("relay_enabled")),
+        }
+
+
 def _tool_swarm_orchestrate(args: dict[str, Any]) -> dict[str, Any]:
     """Thin host relay: Gemini Web becomes the swarm orchestrator, host only forwards and later verifies."""
     import swarm_manager as sm
@@ -2274,6 +2343,16 @@ def _tool_swarm_orchestrate(args: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("max_steps, max_rounds, and max_concurrency must be integers.") from exc
     raw_sk = str(args.get("session_key") or "default").strip() or "default"
     sk = normalize_relay_session_key(raw_sk)
+    with _relay_flock(sk) as _sk_locked:
+        _rel_mode = _get_swarm_orchestrator_mode(_read_relay_unlocked(_sk_locked))
+    if _rel_mode == "host":
+        raise RuntimeError(
+            i18n.tr(
+                "当前会话 swarm_orchestrator=host：请在宿主侧用 `agx_swarm` / `agx_swarm_post` / "
+                "`agx_swarm_read_board` / `agx_swarm_wait` 直接规划与监控，或先用 "
+                "`agx_swarm_mode(session_key=..., mode='gemini_web')` 切回 Gemini Web orkestrator。"
+            )
+        )
     cwd = str(Path(str(args.get("cwd") or "").strip() or os.getcwd()).expanduser().resolve())
     composed_prompt = sm.build_orchestrator_prompt(
         user_prompt,
@@ -2333,6 +2412,7 @@ _TOOL_HANDLERS = {
     "agx_relay_chat": _tool_relay_chat,
     "agx_snapgent_run": _tool_snapgent_run,
     "agx_swarm_orchestrate": _tool_swarm_orchestrate,
+    "agx_swarm_mode": _tool_swarm_mode,
     "agx_swarm": _tool_swarm,
     "agx_swarm_post": _tool_swarm_post,
     "agx_swarm_read_board": _tool_swarm_read_board,
@@ -2376,11 +2456,10 @@ def _handle_jsonrpc_message(msg: dict[str, Any], *, readonly: bool = False) -> d
                     "2) Poll long tasks via `agx_task_status(task_id=..., wait_seconds=55)`. "
                     "3) Run Orchestrator Verification & Triage on disk/runtime before reporting completion; fix minor localized issues on host or escalate complex bugs to `model='neon', effort='high'`. "
                     "4) If `needs_approval` is returned, show exact details and get user consent before `agx_task_reply(user_confirmed=true)`. "
-                    "5) Swarm mode (Antigravity `/swarm` semantics): the host is ONLY a thin forwarder — for swarm/parallel-worker asks call "
-                    "`agx_swarm_orchestrate(prompt=..., session_key=..., cwd=..., wait_seconds=35)` and poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal. "
-                    "Gemini Web itself becomes the orchestrator: it plans, summons workers (`swarm_coord` add/post/read_board/wait/model/kill/cancel), "
-                    "monitors the shared board, verifies worker output, and returns a report with swarm_id/files/checks; host then runs final disk/runtime verification. "
-                    "Direct `agx_swarm`/`agx_swarm_post`/`agx_swarm_read_board`/`agx_swarm_wait` are only for explicit user inspection/control."
+                    "5) Swarm mode has two selectable orchestrators per session (query/set with `agx_swarm_mode(session_key=..., mode='gemini_web'|'host')`, default `gemini_web`; also visible as `swarm_orchestrator` in `agx_mcp_model`). "
+                    "A) `gemini_web` (default): host is ONLY a thin forwarder — for swarm/parallel-worker asks call `agx_swarm_orchestrate(prompt=..., session_key=..., cwd=..., wait_seconds=35)` and poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal; Gemini Web becomes orchestrator (plans, summons workers via `swarm_coord` add/post/read_board/wait/model/kill/cancel, monitors board, verifies worker output, returns report with swarm_id/files/checks); host then runs final disk/runtime verification. "
+                    "B) `host`: host itself orchestrates directly — call `agx_swarm(action='add', ...)`, `agx_swarm_post`, `agx_swarm_read_board`, `agx_swarm_wait` to plan/summon/monitor, then verify; Gemini Web workers only execute. "
+                    "Switch when the user says e.g. 'swarm mode host' or 'orkestrator Gemini Web'; honor explicit user choice immediately."
                 ),
             },
         }

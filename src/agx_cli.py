@@ -574,12 +574,6 @@ EFFORT_SPECS: dict[str, tuple[str, int]] = {
     "extended": ("THINKING_LEVEL_EXTENDED", 2),
     # 实测 Google 服务端对 THINKING_LEVEL_DEEP_THINK(3) 会静默降级为 STANDARD(1)，
     # THINKING_LEVEL_EXTENDED(2) 才是 Carbon/Neon/Hydrogen 全系实际生效的最高深度思考档。
-    "max": ("THINKING_LEVEL_EXTENDED", 2),
-    "xhigh": ("THINKING_LEVEL_EXTENDED", 2),
-    "extra-high": ("THINKING_LEVEL_EXTENDED", 2),
-    "x-high": ("THINKING_LEVEL_EXTENDED", 2),
-    "deep": ("THINKING_LEVEL_DEEP_THINK", 3),
-    "deep-think": ("THINKING_LEVEL_DEEP_THINK", 3),
 }
 EFFORT_ENUM_TO_INT: dict[str, int] = {
     enum_name: proto_num for enum_name, proto_num in EFFORT_SPECS.values()
@@ -3381,7 +3375,7 @@ def resolve_effort_spec(effort_input: str) -> tuple[str, int]:
     raise ValueError(
         i18n.tr(
             f"未知的 effort 档位 '{raw}'。支持: auto / low(standard) / medium / "
-            "high(extended) / extra-high(max/xhigh) / deep-think 或 THINKING_LEVEL_*。"
+            "high(extended) 或 THINKING_LEVEL_*。"
         )
     )
 
@@ -8893,7 +8887,7 @@ def cmd_models(args: argparse.Namespace) -> int:
     print(pal.header("支持的 --effort / -e 思考强度档位"))
     for alias, (enum_name, proto_num) in EFFORT_SPECS.items():
         print(f"  - {alias:14s} -> {enum_name} (525001261.field 16 = {proto_num})")
-    print(pal.meta("  提示: high / extra-high(max/xhigh) 服务端均映射 THINKING_LEVEL_EXTENDED(2)。"))
+    print(pal.meta("  提示: high(extended) 映射 THINKING_LEVEL_EXTENDED(2)，为服务端实际生效最高档。"))
     return 0
 
 
@@ -9542,14 +9536,14 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0 if http_status == "200" else 1
 
 
-REPL_EFFORT_CYCLE = ("high", "extra-high", "medium", "low", "auto")
+REPL_EFFORT_CYCLE = ("high", "medium", "low", "auto")
 REPL_THINK_CYCLE = ("expanded", "compact", "off")
 REPL_MARKDOWN_CYCLE = ("auto", "plain", "raw")
 REPL_SLASH_COMMANDS: tuple[tuple[str, str], ...] = (
     ("/help", "查看交互命令与快捷键帮助"),
     ("/model", "查看或切换模型（如 /model carbon）"),
     ("/m", "/model 的简写"),
-    ("/effort", "查看或切换思考强度（auto/low/medium/high/extra-high）"),
+    ("/effort", "查看或切换思考强度（auto/low/medium/high）"),
     ("/e", "/effort 的简写"),
     ("/think", "切换思考显示（expanded/compact/off）"),
     ("/thinking", "/think 的别名"),
@@ -9761,7 +9755,7 @@ class ReplSession:
 
     def cycle_effort(self) -> str:
         """按预设档位循环切换思考强度 (effort)。"""
-        alias_norm = {"standard": "low", "extended": "high", "max": "high", "xhigh": "high", "deep": "high", "deep-think": "high", "unspecified": "auto"}
+        alias_norm = {"standard": "low", "extended": "high", "unspecified": "auto"}
         cur = alias_norm.get(self.effort.strip().lower(), self.effort.strip().lower())
         idx = REPL_EFFORT_CYCLE.index(cur) if cur in REPL_EFFORT_CYCLE else -1
         self.effort = REPL_EFFORT_CYCLE[(idx + 1) % len(REPL_EFFORT_CYCLE)]
@@ -9900,7 +9894,7 @@ class ReplSession:
         pal = self.pal
         print(pal.header("交互命令与快捷键"))
         print(f"  {pal.accent('/m, /model [代号]')}      {i18n.tr('查看或热切模型（如 /m carbon、/m neon、/m hydrogen、/m helium）')}")
-        print(f"  {pal.accent('/e, /effort [档位]')}     {i18n.tr('切换思考强度（auto / low / medium / high / extra-high）')}")
+        print(f"  {pal.accent('/e, /effort [档位]')}     {i18n.tr('切换思考强度（auto / low / medium / high）')}")
         print(f"  {pal.accent('/think [模式]')}          {i18n.tr('切换思考过程显示（expanded / compact / off）')}")
         print(f"  {pal.accent('/md, /markdown [模式]')}  {i18n.tr('切换去 Markdown 策略（auto / plain / raw）')}")
         print(f"  {pal.accent('/mode [通道]')}           {i18n.tr('切换通道（http / webchannel）')}")
@@ -9987,7 +9981,7 @@ class ReplSession:
 
         if cmd_l in ("/e", "/effort"):
             if not arg:
-                print(i18n.tr(f"当前 effort: {pal.model(self.effort)}  {pal.meta('(可选: auto / low / medium / high / extra-high)')}") + "\n")
+                print(i18n.tr(f"当前 effort: {pal.model(self.effort)}  {pal.meta('(可选: auto / low / medium / high)')}") + "\n")
                 return True
             try:
                 enum_name, _ = resolve_effort_spec(arg)
@@ -10396,7 +10390,6 @@ def _build_prompt_toolkit_components(
             elif cmd_l in ("/e", "/effort"):
                 candidates = [
                     ("high", "EXTENDED (默认最高深度思考)"),
-                    ("max", "EXTENDED (同 high 最高档)"),
                     ("medium", "MEDIUM (中度思考)"),
                     ("low", "STANDARD (标准)"),
                     ("auto", "模型默认"),
@@ -10737,7 +10730,7 @@ def _add_chat_runtime_options(subparser: argparse.ArgumentParser) -> None:
         "--thinking-level",
         dest="effort",
         default=None,
-        help="思考强度: auto / low(standard) / medium / high(extended) / extra-high(max/xhigh) / deep-think",
+        help="思考强度: auto / low(standard) / medium / high(extended)",
     )
     subparser.add_argument("--routing-variant-id", default=None, help="指定 routingVariantId")
     subparser.add_argument(
@@ -10930,7 +10923,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_use = sub.add_parser("use", help="设置或重置默认的模型、effort、传输模式与 Agent 模式")
     p_use.add_argument("-m", "--model", "--mode-category", dest="model", default=None, help="默认模型代号(如 carbon/neon/hydrogen/helium)、类别或 16 位 modeId")
     p_use.add_argument("--mode-id", default=None, help="默认 16 位十六进制 modeId（传 auto/clear 可清除）")
-    p_use.add_argument("-e", "--effort", "--thinking-level", dest="effort", default=None, help="默认思考强度 (auto/low/medium/high/extra-high)")
+    p_use.add_argument("-e", "--effort", "--thinking-level", dest="effort", default=None, help="默认思考强度 (auto/low/medium/high)")
     p_use.add_argument("--mode", choices=("http", "webchannel"), default=None, help="默认传输模式")
     p_use.add_argument("--feature-mode", choices=("auto", "remy", "janus", "vesper", "chat"), default=None, help="默认 Agent 子模式 (auto / remy / janus / vesper / chat)")
     p_use.add_argument("--routing-variant-id", default=None, help="默认 routingVariantId")
@@ -11071,7 +11064,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_snap.add_argument("prompt", help="Task or prompt for Gemini Web + snapgent tools")
     p_snap.add_argument("--cwd", default="", help="Workspace directory (default: current directory)")
     p_snap.add_argument("-m", "--model", default=None, help="Model alias (neon / hydrogen / helium / auto)")
-    p_snap.add_argument("--effort", default=None, help="Thinking effort (auto / low / medium / high / extra-high)")
+    p_snap.add_argument("--effort", default=None, help="Thinking effort (auto / low / medium / high)")
     p_snap.add_argument("-c", "--conversation", default="", help="Resume existing Gemini Web conversation ID (c_xxx)")
     p_snap.add_argument("--max-steps", type=int, default=15, help="Max tool-calling rounds (default: 15)")
     p_snap.add_argument("--config", default="", help="Path to snapgent config.json")

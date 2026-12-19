@@ -917,10 +917,10 @@ def extract_vertex_thinking_options(
                     "MEDIUM": "medium",
                     "HIGH": "high",
                     "EXTENDED": "high",
-                    "MAX": "max",
-                    "XHIGH": "max",
-                    "DEEP": "max",
-                    "DEEP_THINK": "max",
+                    "MAX": "high",
+                    "XHIGH": "high",
+                    "DEEP": "high",
+                    "DEEP_THINK": "high",
                     "UNSPECIFIED": "auto",
                     "AUTO": "auto",
                     "NONE": "auto",
@@ -941,7 +941,7 @@ def extract_vertex_thinking_options(
                     elif b <= 24576:
                         effort = "high"
                     else:
-                        effort = "max"
+                        effort = "high"
 
     if not effort:
         effort = (default_effort or "").strip() or "high"
@@ -4910,7 +4910,7 @@ def register_gateway_subparser(
         sp.add_argument("--project", default=None, help=f"模拟 GCP Project ID（默认 {DEFAULT_GW_PROJECT}）")
         sp.add_argument("--location", default=None, help=f"模拟 Vertex Location（默认 {DEFAULT_GW_LOCATION}）")
         sp.add_argument("-m", "--model", default=None, help="默认回退模型")
-        sp.add_argument("-e", "--effort", default=None, help="默认思考强度 (auto/low/medium/high/extra-high)")
+        sp.add_argument("-e", "--effort", default=None, help="默认思考强度 (auto/low/medium/high)")
         sp.add_argument("--mode", choices=("http", "webchannel"), default=None, help="上游 BG3 传输通道（默认 webchannel，完整支持 Carbon/Neon）")
         sp.add_argument("--feature-mode", choices=("auto", "remy", "janus", "vesper", "chat"), default=None, help="上游 Agent 子模式")
         sp.add_argument("--key-style", choices=("vertex", "aiza"), default="vertex", help="Key 风格: vertex(AQ.xxx) / aiza(AIzaSy...)")

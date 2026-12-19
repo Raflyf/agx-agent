@@ -60,7 +60,7 @@ TUI_SLASH_COMMANDS: tuple[tuple[str, str], ...] = (
     ("/help", "查看全屏 TUI 命令与快捷键说明"),
     ("/model", "查看或热切模型（如 /model carbon / neon / hydrogen / helium）"),
     ("/m", "/model 的简写"),
-    ("/effort", "查看或热切思考强度（auto/low/medium/high/extra-high）"),
+    ("/effort", "查看或热切思考强度（auto/low/medium/high）"),
     ("/e", "/effort 的简写"),
     ("/think", "切换思考显示并立即重绘（expanded/compact/off）"),
     ("/thinking", "/think 的别名"),
@@ -1089,7 +1089,6 @@ class TuiSlashCompleter(Completer):
         elif cmd_l in ("/e", "/effort"):
             candidates = [
                 ("high", "EXTENDED (默认最高深度思考)"),
-                ("max", "EXTENDED (同 high 最高档)"),
                 ("medium", "MEDIUM (中度思考)"),
                 ("low", "STANDARD (标准)"),
                 ("auto", "模型默认"),
@@ -1448,12 +1447,7 @@ class GeminiTuiApp:
     def _cycle_effort(self) -> str:
         alias_norm = {
             "standard": "low",
-            "extended": "extra-high",
-            "max": "extra-high",
-            "xhigh": "extra-high",
-            "x-high": "extra-high",
-            "deep": "extra-high",
-            "deep-think": "extra-high",
+            "extended": "high",
             "unspecified": "auto",
         }
         cur = alias_norm.get(self.effort.strip().lower(), self.effort.strip().lower())
@@ -3195,7 +3189,7 @@ class GeminiTuiApp:
                 [
                     "/m, /model [代号]        热切模型（如 /m carbon / neon / hydrogen / helium / pro）",
                     "/account [名称|list|auto] 查看多账号池或切换当前 TUI 绑定账号槽位",
-                    "/e, /effort [档位]       切换思考强度（auto / low / medium / high / extra-high）",
+                    "/e, /effort [档位]       切换思考强度（auto / low / medium / high）",
                     "/think [模式]            切换思考展示并重绘（expanded / compact / off）",
                     "/md [auto|plain|raw]     切换去 Markdown 清洗模式",
                     "/mode [http|webchannel]  切换上游 BG3 通道",

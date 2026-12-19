@@ -113,7 +113,7 @@ agx lang zh-CN                                   # 切换界面语言 (auto|en|z
 | TUI 快捷操作 | 功能 |
 |---|---|
 | `触控板 / 滚轮 / ↑↓` · `Option+↑↓` | 基于 `DECSET 1007` 顺滑滚动历史记录（完全保留鼠标直接划选复制代码） · 翻阅历史输入提问 |
-| `Shift+Tab` / `Ctrl+O` / `Ctrl+Q` | 切换思考强度 (`auto..extra-high`) / 切换 `∴ Thinking` 思考树 (`expanded/compact/off`) / 一键退出 |
+| `Shift+Tab` / `Ctrl+O` / `Ctrl+Q` | 切换思考强度 (`auto..high`) / 切换 `∴ Thinking` 思考树 (`expanded/compact/off`) / 一键退出 |
 | `Ctrl+P` / `/resume` / `/more [N]` | 回答 `151` 问卷与 `154` 确认卡 / 搜索切换网页会话 / 拉取最多 `200` 轮更早历史 (`/top`, `/bottom`) |
 | `/account` / `/copy [code\|编号]` / `/export` | 查看或切换多账号池槽位 / 一键复制清洗后回复或第 N 个代码块 / 导出 `0600` Markdown |
 

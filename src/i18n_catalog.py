@@ -75,13 +75,13 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "(↑/↓ choisir · Entrée reprendre · Échap fermer)",
     "de": "(↑/↓ wählen · Enter fortsetzen · Esc schließen)"
   },
-  "(可选: auto / low / medium / high / extra-high)": {
-    "en": "(options: auto / low / medium / high / extra-high)",
-    "ja": "(選択可: auto / low / medium / high / extra-high)",
-    "ko": "(선택 가능: auto / low / medium / high / extra-high)",
-    "es": "(opciones: auto / low / medium / high / extra-high)",
-    "fr": "(options : auto / low / medium / high / extra-high)",
-    "de": "(Optionen: auto / low / medium / high / extra-high)"
+  "(可选: auto / low / medium / high)": {
+    "en": "(options: auto / low / medium / high)",
+    "ja": "(選択可: auto / low / medium / high)",
+    "ko": "(선택 가능: auto / low / medium / high)",
+    "es": "(opciones: auto / low / medium / high)",
+    "fr": "(options : auto / low / medium / high)",
+    "de": "(Optionen: auto / low / medium / high)"
   },
   "(可选: auto / remy / janus / vesper / chat)": {
     "en": "(options: auto / remy / janus / vesper / chat)",
@@ -263,13 +263,13 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "/e, /effort [niveau]",
     "de": "/e, /effort [Stufe]"
   },
-  "/e, /effort [档位]       切换思考强度（auto / low / medium / high / extra-high）": {
-    "en": "/e, /effort [level]      Switch thinking effort (auto / low / medium / high / extra-high)",
-    "ja": "/e, /effort [強度]       思考強度を切り替え（auto / low / medium / high / extra-high）",
-    "ko": "/e, /effort [단계]       사고 강도 전환 (auto / low / medium / high / extra-high)",
-    "es": "/e, /effort [nivel]      Cambiar intensidad de pensamiento (auto / low / medium / high / extra-high)",
-    "fr": "/e, /effort [niveau]     Changer l'intensité de réflexion (auto / low / medium / high / extra-high)",
-    "de": "/e, /effort [Stufe]      Denkintensität wechseln (auto / low / medium / high / extra-high)"
+  "/e, /effort [档位]       切换思考强度（auto / low / medium / high）": {
+    "en": "/e, /effort [level]      Switch thinking effort (auto / low / medium / high)",
+    "ja": "/e, /effort [強度]       思考強度を切り替え（auto / low / medium / high）",
+    "ko": "/e, /effort [단계]       사고 강도 전환 (auto / low / medium / high)",
+    "es": "/e, /effort [nivel]      Cambiar intensidad de pensamiento (auto / low / medium / high)",
+    "fr": "/e, /effort [niveau]     Changer l'intensité de réflexion (auto / low / medium / high)",
+    "de": "/e, /effort [Stufe]      Denkintensität wechseln (auto / low / medium / high)"
   },
   "/effort 的简写": {
     "en": "Shorthand for /effort",
@@ -1851,13 +1851,13 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "Changer le mode de nettoyage Markdown (auto / plain / raw)",
     "de": "Markdown-Bereinigungsstrategie wechseln (auto / plain / raw)"
   },
-  "切换思考强度（auto / low / medium / high / extra-high）": {
-    "en": "Switch thinking effort (auto / low / medium / high / extra-high)",
-    "ja": "思考強度を切り替え（auto / low / medium / high / extra-high）",
-    "ko": "사고 강도 전환 (auto / low / medium / high / extra-high)",
-    "es": "Cambiar intensidad de pensamiento (auto / low / medium / high / extra-high)",
-    "fr": "Changer l'intensité de réflexion (auto / low / medium / high / extra-high)",
-    "de": "Denkintensität wechseln (auto / low / medium / high / extra-high)"
+  "切换思考强度（auto / low / medium / high）": {
+    "en": "Switch thinking effort (auto / low / medium / high)",
+    "ja": "思考強度を切り替え（auto / low / medium / high）",
+    "ko": "사고 강도 전환 (auto / low / medium / high)",
+    "es": "Cambiar intensidad de pensamiento (auto / low / medium / high)",
+    "fr": "Changer l'intensité de réflexion (auto / low / medium / high)",
+    "de": "Denkintensität wechseln (auto / low / medium / high)"
   },
   "切换思考显示并立即重绘（expanded/compact/off）": {
     "en": "Switch thinking display and redraw immediately (expanded/compact/off)",
@@ -2269,13 +2269,13 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "Optionnel : canal de transport",
     "de": "Optional: Transportkanal"
   },
-  "可选：切换或覆盖思考强度（auto / low / medium / high / extra-high）": {
-    "en": "Optional: switch or override thinking effort (auto / low / medium / high / extra-high)",
-    "ja": "任意: 思考強度を切り替えまたは上書き（auto / low / medium / high / extra-high）",
-    "ko": "선택: 사고 강도 전환 또는 재정의 (auto / low / medium / high / extra-high)",
-    "es": "Opcional: cambiar o sobrescribir intensidad de pensamiento (auto / low / medium / high / extra-high)",
-    "fr": "Optionnel : changer ou remplacer l'intensité de réflexion (auto / low / medium / high / extra-high)",
-    "de": "Optional: Denkintensität wechseln oder überschreiben (auto / low / medium / high / extra-high)"
+  "可选：切换或覆盖思考强度（auto / low / medium / high）": {
+    "en": "Optional: switch or override thinking effort (auto / low / medium / high)",
+    "ja": "任意: 思考強度を切り替えまたは上書き（auto / low / medium / high）",
+    "ko": "선택: 사고 강도 전환 또는 재정의 (auto / low / medium / high)",
+    "es": "Opcional: cambiar o sobrescribir intensidad de pensamiento (auto / low / medium / high)",
+    "fr": "Optionnel : changer ou remplacer l'intensité de réflexion (auto / low / medium / high)",
+    "de": "Optional: Denkintensität wechseln oder überschreiben (auto / low / medium / high)"
   },
   "可选：切换或覆盖本会话的 MCP 模型（carbon / neon / hydrogen / helium / auto）": {
     "en": "Optional: switch or override the MCP model for this session (carbon / neon / hydrogen / helium / auto)",
@@ -2317,13 +2317,13 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "Optionnel : activer (`true`) ou désactiver (`false`) le hook de relais Subagent de la session hôte",
     "de": "Optional: Subagent-Auto-Forwarding-Hook dieser Host-Sitzung aktivieren (`true`) oder deaktivieren (`false`)"
   },
-  "可选：思考强度（auto / low / medium / high / extra-high）": {
-    "en": "Optional: thinking effort (auto / low / medium / high / extra-high)",
-    "ja": "任意: 思考強度（auto / low / medium / high / extra-high）",
-    "ko": "선택: 사고 강도 (auto / low / medium / high / extra-high)",
-    "es": "Opcional: intensidad de pensamiento (auto / low / medium / high / extra-high)",
-    "fr": "Optionnel : intensité de réflexion (auto / low / medium / high / extra-high)",
-    "de": "Optional: Denkintensität (auto / low / medium / high / extra-high)"
+  "可选：思考强度（auto / low / medium / high）": {
+    "en": "Optional: thinking effort (auto / low / medium / high)",
+    "ja": "任意: 思考強度（auto / low / medium / high）",
+    "ko": "선택: 사고 강도 (auto / low / medium / high)",
+    "es": "Opcional: intensidad de pensamiento (auto / low / medium / high)",
+    "fr": "Optionnel : intensité de réflexion (auto / low / medium / high)",
+    "de": "Optional: Denkintensität (auto / low / medium / high)"
   },
   "可选：按标题或会话 ID 子串过滤": {
     "en": "Optional: filter by conversation title or ID substring",
@@ -2413,13 +2413,13 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "Optionnel : changer de modèle à chaud lors de la reprise (`carbon` / `neon` / `hydrogen` / `helium` / `auto`)",
     "de": "Optional: Modell beim Fortsetzen wechseln (`carbon` / `neon` / `hydrogen` / `helium` / `auto`)"
   },
-  "可选：续聊时覆盖思考强度（auto / low / medium / high / extra-high）": {
-    "en": "Optional: override thinking effort when continuing (auto / low / medium / high / extra-high)",
-    "ja": "任意: 続行時に思考強度を上書き（auto / low / medium / high / extra-high）",
-    "ko": "선택: 이어하기 시 사고 강도 재정의 (auto / low / medium / high / extra-high)",
-    "es": "Opcional: sobrescribir intensidad de pensamiento al continuar (auto / low / medium / high / extra-high)",
-    "fr": "Optionnel : remplacer l'intensité de réflexion à la reprise (auto / low / medium / high / extra-high)",
-    "de": "Optional: Denkintensität beim Fortsetzen überschreiben (auto / low / medium / high / extra-high)"
+  "可选：续聊时覆盖思考强度（auto / low / medium / high）": {
+    "en": "Optional: override thinking effort when continuing (auto / low / medium / high)",
+    "ja": "任意: 続行時に思考強度を上書き（auto / low / medium / high）",
+    "ko": "선택: 이어하기 시 사고 강도 재정의 (auto / low / medium / high)",
+    "es": "Opcional: sobrescribir intensidad de pensamiento al continuar (auto / low / medium / high)",
+    "fr": "Optionnel : remplacer l'intensité de réflexion à la reprise (auto / low / medium / high)",
+    "de": "Optional: Denkintensität beim Fortsetzen überschreiben (auto / low / medium / high)"
   },
   "可选：续聊目标（c_xxx、网页 URL 或分享短链）": {
     "en": "Optional: conversation to continue (`c_xxx`, web URL, or share link)",
@@ -2437,13 +2437,13 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "Optionnel : modèle MCP cible (`carbon` / `neon` / `hydrogen` / `helium` / `auto` / `carbon-max` / `neon-xhigh` ou `modeId`) ; omettre pour consulter",
     "de": "Optional: Ziel-MCP-Modell (`carbon` / `neon` / `hydrogen` / `helium` / `auto` / `carbon-max` / `neon-xhigh` oder 16-Hex-`modeId`); ohne Angabe nur Abfrage"
   },
-  "可选：要切换的思考强度（auto / low / medium / high / extra-high）": {
-    "en": "Optional: thinking effort to set (auto / low / medium / high / extra-high)",
-    "ja": "任意: 設定する思考強度（auto / low / medium / high / extra-high）",
-    "ko": "선택: 전환할 사고 강도 (auto / low / medium / high / extra-high)",
-    "es": "Opcional: intensidad de pensamiento a configurar (auto / low / medium / high / extra-high)",
-    "fr": "Optionnel : intensité de réflexion à définir (auto / low / medium / high / extra-high)",
-    "de": "Optional: einzustellende Denkintensität (auto / low / medium / high / extra-high)"
+  "可选：要切换的思考强度（auto / low / medium / high）": {
+    "en": "Optional: thinking effort to set (auto / low / medium / high)",
+    "ja": "任意: 設定する思考強度（auto / low / medium / high）",
+    "ko": "선택: 전환할 사고 강도 (auto / low / medium / high)",
+    "es": "Opcional: intensidad de pensamiento a configurar (auto / low / medium / high)",
+    "fr": "Optionnel : intensité de réflexion à définir (auto / low / medium / high)",
+    "de": "Optional: einzustellende Denkintensität (auto / low / medium / high)"
   },
   "可选：覆盖 Agent 子模式": {
     "en": "Optional: override Agent sub-mode",
@@ -2707,13 +2707,13 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "Tableau ordonné des réponses au questionnaire 151",
     "de": "Geordnete Antwortliste für den 151-Fragebogen"
   },
-  "在 Gemini MCP 转发通道内部列出可选模型（4 Carbon / 4 Neon / 4 Hydrogen / Helium / Auto）、热切换当前会话或全局的 MCP 模型与思考强度（auto..extra-high）、开启/关闭持久转发态或重置远端会话上下文。": {
-    "en": "List selectable models (`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Helium` / `Auto`) inside the Gemini MCP relay, hot-switch session or global MCP model & thinking effort (`auto..extra-high`), toggle persistent Subagent forwarding, or reset remote conversation context.",
-    "ja": "Gemini MCP 転送チャネル内の選択可能モデル（`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Helium` / `Auto`）の一覧表示、セッションまたはグローバルのモデル・思考強度（`auto..extra-high`）の即時切替、永続転送のオン/オフ、リモート会話文脈のリセットを行います。",
-    "ko": "Gemini MCP 전달 채널 내 선택 가능 모델(`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Helium` / `Auto`) 조회, 현재 세션 또는 전역 MCP 모델·사고 강도(`auto..extra-high`) 즉시 전환, 영구 전달 상태 온/오프 및 원격 대화 컨텍스트 초기화를 수행합니다.",
-    "es": "Lista los modelos disponibles en el canal MCP de Gemini (`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Helium` / `Auto`), cambia en caliente el modelo e intensidad (`auto..extra-high`) de la sesión o global, activa/desactiva el reenvío o reinicia el contexto remoto.",
-    "fr": "Liste les modèles disponibles dans le relais Gemini MCP (`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Helium` / `Auto`), change à chaud le modèle et l'effort (`auto..extra-high`), active/désactive le relais persistant ou réinitialise le contexte distant.",
-    "de": "Listet verfügbare Modelle im Gemini-MCP-Relay (`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Helium` / `Auto`), wechselt Sitzungs- oder globales Modell & Effort (`auto..extra-high`), schaltet das persistente Relay um oder setzt den Remote-Kontext zurück."
+  "在 Gemini MCP 转发通道内部列出可选模型（4 Carbon / 4 Neon / 4 Hydrogen / Helium / Auto）、热切换当前会话或全局的 MCP 模型与思考强度（auto..high）、开启/关闭持久转发态或重置远端会话上下文。": {
+    "en": "List selectable models (`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Helium` / `Auto`) inside the Gemini MCP relay, hot-switch session or global MCP model & thinking effort (`auto..high`), toggle persistent Subagent forwarding, or reset remote conversation context.",
+    "ja": "Gemini MCP 転送チャネル内の選択可能モデル（`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Helium` / `Auto`）の一覧表示、セッションまたはグローバルのモデル・思考強度（`auto..high`）の即時切替、永続転送のオン/オフ、リモート会話文脈のリセットを行います。",
+    "ko": "Gemini MCP 전달 채널 내 선택 가능 모델(`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Helium` / `Auto`) 조회, 현재 세션 또는 전역 MCP 모델·사고 강도(`auto..high`) 즉시 전환, 영구 전달 상태 온/오프 및 원격 대화 컨텍스트 초기화를 수행합니다.",
+    "es": "Lista los modelos disponibles en el canal MCP de Gemini (`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Helium` / `Auto`), cambia en caliente el modelo e intensidad (`auto..high`) de la sesión o global, activa/desactiva el reenvío o reinicia el contexto remoto.",
+    "fr": "Liste les modèles disponibles dans le relais Gemini MCP (`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Helium` / `Auto`), change à chaud le modèle et l'effort (`auto..high`), active/désactive le relais persistant ou réinitialise le contexte distant.",
+    "de": "Listet verfügbare Modelle im Gemini-MCP-Relay (`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Helium` / `Auto`), wechselt Sitzungs- oder globales Modell & Effort (`auto..high`), schaltet das persistente Relay um oder setzt den Remote-Kontext zurück."
   },
   "在输出中展示完整明文本地网关 API Key": {
     "en": "Show unmasked plaintext local gateway API key in output",
@@ -3781,13 +3781,13 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": " pensée · ",
     "de": " Gedanken · "
   },
-  "思考强度: auto / low(standard) / medium / high(extended) / extra-high(max/xhigh) / deep-think": {
-    "en": "Thinking effort: auto / low(standard) / medium / high(extended) / extra-high(max/xhigh) / deep-think",
-    "ja": "思考強度: auto / low(standard) / medium / high(extended) / extra-high(max/xhigh) / deep-think",
-    "ko": "사고 강도: auto / low(standard) / medium / high(extended) / extra-high(max/xhigh) / deep-think",
-    "es": "Intensidad de pensamiento: auto / low(standard) / medium / high(extended) / extra-high(max/xhigh) / deep-think",
-    "fr": "Intensité de réflexion : auto / low(standard) / medium / high(extended) / extra-high(max/xhigh) / deep-think",
-    "de": "Denkintensität: auto / low(standard) / medium / high(extended) / extra-high(max/xhigh) / deep-think"
+  "思考强度: auto / low(standard) / medium / high(extended)": {
+    "en": "Thinking effort: auto / low(standard) / medium / high(extended)",
+    "ja": "思考強度: auto / low(standard) / medium / high(extended)",
+    "ko": "사고 강도: auto / low(standard) / medium / high(extended)",
+    "es": "Intensidad de pensamiento: auto / low(standard) / medium / high(extended)",
+    "fr": "Intensité de réflexion : auto / low(standard) / medium / high(extended)",
+    "de": "Denkintensität: auto / low(standard) / medium / high(extended)"
   },
   "思考摘要:": {
     "en": "Thinking summary:",
@@ -4811,13 +4811,13 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "Voir ou basculer l'exposition Tailscale Funnel du sous-chemin MCP secret",
     "de": "Tailscale-Funnel-Freigabe für den geheimen MCP-Unterpfad anzeigen oder umschalten"
   },
-  "查看或切换思考强度（auto/low/medium/high/extra-high）": {
-    "en": "View or switch thinking effort (auto/low/medium/high/extra-high)",
-    "ja": "思考強度を表示・切り替え（auto/low/medium/high/extra-high）",
-    "ko": "사고 강도 확인 또는 전환 (auto/low/medium/high/extra-high)",
-    "es": "Ver o cambiar intensidad de pensamiento (auto/low/medium/high/extra-high)",
-    "fr": "Voir ou changer l'intensité de réflexion (auto/low/medium/high/extra-high)",
-    "de": "Denkintensität anzeigen oder wechseln (auto/low/medium/high/extra-high)"
+  "查看或切换思考强度（auto/low/medium/high）": {
+    "en": "View or switch thinking effort (auto/low/medium/high)",
+    "ja": "思考強度を表示・切り替え（auto/low/medium/high）",
+    "ko": "사고 강도 확인 또는 전환 (auto/low/medium/high)",
+    "es": "Ver o cambiar intensidad de pensamiento (auto/low/medium/high)",
+    "fr": "Voir ou changer l'intensité de réflexion (auto/low/medium/high)",
+    "de": "Denkintensität anzeigen oder wechseln (auto/low/medium/high)"
   },
   "查看或切换模型（如 /model carbon）": {
     "en": "View or switch model (e.g. `/model carbon`)",
@@ -4827,13 +4827,13 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "Voir ou changer de modèle (ex. `/model carbon`)",
     "de": "Modell anzeigen oder wechseln (z. B. `/model carbon`)"
   },
-  "查看或热切思考强度（auto/low/medium/high/extra-high）": {
-    "en": "View or hot-switch thinking effort (auto/low/medium/high/extra-high)",
-    "ja": "思考強度を表示・即時切替（auto/low/medium/high/extra-high）",
-    "ko": "사고 강도 확인 또는 즉시 전환 (auto/low/medium/high/extra-high)",
-    "es": "Ver o cambiar en caliente la intensidad de pensamiento (auto/low/medium/high/extra-high)",
-    "fr": "Voir ou changer à chaud l'intensité de réflexion (auto/low/medium/high/extra-high)",
-    "de": "Denkintensität anzeigen oder im Betrieb wechseln (auto/low/medium/high/extra-high)"
+  "查看或热切思考强度（auto/low/medium/high）": {
+    "en": "View or hot-switch thinking effort (auto/low/medium/high)",
+    "ja": "思考強度を表示・即時切替（auto/low/medium/high）",
+    "ko": "사고 강도 확인 또는 즉시 전환 (auto/low/medium/high)",
+    "es": "Ver o cambiar en caliente la intensidad de pensamiento (auto/low/medium/high)",
+    "fr": "Voir ou changer à chaud l'intensité de réflexion (auto/low/medium/high)",
+    "de": "Denkintensität anzeigen oder im Betrieb wechseln (auto/low/medium/high)"
   },
   "查看或热切模型（如 /m carbon、/m neon、/m hydrogen、/m helium）": {
     "en": "View or hot-switch model (e.g. `/m carbon`, `/m neon`, `/m hydrogen`, `/m helium`)",
@@ -6291,13 +6291,13 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "Modèle de repli par défaut",
     "de": "Standard-Fallback-Modell"
   },
-  "默认思考强度 (auto/low/medium/high/extra-high)": {
-    "en": "Default thinking effort (auto/low/medium/high/extra-high)",
-    "ja": "既定の思考強度 (auto/low/medium/high/extra-high)",
-    "ko": "기본 사고 강도 (auto/low/medium/high/extra-high)",
-    "es": "Intensidad de pensamiento por defecto (auto/low/medium/high/extra-high)",
-    "fr": "Intensité de réflexion par défaut (auto/low/medium/high/extra-high)",
-    "de": "Standard-Denkintensität (auto/low/medium/high/extra-high)"
+  "默认思考强度 (auto/low/medium/high)": {
+    "en": "Default thinking effort (auto/low/medium/high)",
+    "ja": "既定の思考強度 (auto/low/medium/high)",
+    "ko": "기본 사고 강도 (auto/low/medium/high)",
+    "es": "Intensidad de pensamiento por defecto (auto/low/medium/high)",
+    "fr": "Intensité de réflexion par défaut (auto/low/medium/high)",
+    "de": "Standard-Denkintensität (auto/low/medium/high)"
   },
   "默认模型代号(如 carbon/neon/hydrogen/helium)、类别或 16 位 modeId": {
     "en": "Default model alias (e.g. `carbon`/`neon`/`hydrogen`), tier, or 16-hex `modeId`",
@@ -7546,13 +7546,13 @@ TEMPLATE_CATALOG: dict[str, dict[str, str]] = {
     "fr": "{0}      Voir ou changer de modèle à chaud (ex. /m carbon, /m neon, /m hydrogen)",
     "de": "{0}      Modell anzeigen oder wechseln (z. B. /m carbon, /m neon, /m hydrogen)"
   },
-  "{0}     切换思考强度（auto / low / medium / high / extra-high）": {
-    "en": "{0}     Switch thinking effort (auto / low / medium / high / extra-high)",
-    "ja": "{0}     思考強度を切り替え（auto / low / medium / high / extra-high）",
-    "ko": "{0}     사고 강도 전환 (auto / low / medium / high / extra-high)",
-    "es": "{0}     Cambiar intensidad de pensamiento (auto / low / medium / high / extra-high)",
-    "fr": "{0}     Changer l'intensité de réflexion (auto / low / medium / high / extra-high)",
-    "de": "{0}     Denkintensität wechseln (auto / low / medium / high / extra-high)"
+  "{0}     切换思考强度（auto / low / medium / high）": {
+    "en": "{0}     Switch thinking effort (auto / low / medium / high)",
+    "ja": "{0}     思考強度を切り替え（auto / low / medium / high）",
+    "ko": "{0}     사고 강도 전환 (auto / low / medium / high)",
+    "es": "{0}     Cambiar intensidad de pensamiento (auto / low / medium / high)",
+    "fr": "{0}     Changer l'intensité de réflexion (auto / low / medium / high)",
+    "de": "{0}     Denkintensität wechseln (auto / low / medium / high)"
   },
   "{0}     恢复最近会话，或接续指定 ID / 网页URL / 分享链接": {
     "en": "{0}     Resume latest session, or continue ID / web URL / share link",
@@ -9387,13 +9387,13 @@ TEMPLATE_CATALOG: dict[str, dict[str, str]] = {
     "fr": "Commande inconnue '{0}' ; tapez `/help` ou `//{1}` pour envoyer du texte",
     "de": "Unbekannter Befehl '{0}'; `/help` für Hilfe oder `//{1}` für normalen Text"
   },
-  "未知的 effort 档位 '{0}'。支持: auto / low(standard) / medium / high(extended) / extra-high(max/xhigh) / deep-think 或 THINKING_LEVEL_*。": {
-    "en": "Unknown effort level '{0}'. Supported: auto / low(standard) / medium / high(extended) / extra-high(max/xhigh) / deep-think or THINKING_LEVEL_*.",
-    "ja": "不明な effort 指定 '{0}' です。対応値: auto / low(standard) / medium / high(extended) / extra-high(max/xhigh) / deep-think または THINKING_LEVEL_*。",
-    "ko": "알 수 없는 effort 단계 '{0}'입니다. 지원: auto / low(standard) / medium / high(extended) / extra-high(max/xhigh) / deep-think 또는 THINKING_LEVEL_*.",
-    "es": "Nivel de effort desconocido '{0}'. Admitidos: auto / low(standard) / medium / high(extended) / extra-high(max/xhigh) / deep-think o THINKING_LEVEL_*.",
-    "fr": "Niveau d'effort inconnu '{0}'. Valeurs : auto / low(standard) / medium / high(extended) / extra-high(max/xhigh) / deep-think ou THINKING_LEVEL_*.",
-    "de": "Unbekannte Effort-Stufe '{0}'. Unterstützt: auto / low(standard) / medium / high(extended) / extra-high(max/xhigh) / deep-think oder THINKING_LEVEL_*."
+  "未知的 effort 档位 '{0}'。支持: auto / low(standard) / medium / high(extended) 或 THINKING_LEVEL_*。": {
+    "en": "Unknown effort level '{0}'. Supported: auto / low(standard) / medium / high(extended) or THINKING_LEVEL_*.",
+    "ja": "不明な effort 指定 '{0}' です。対応値: auto / low(standard) / medium / high(extended) または THINKING_LEVEL_*。",
+    "ko": "알 수 없는 effort 단계 '{0}'입니다. 지원: auto / low(standard) / medium / high(extended) 또는 THINKING_LEVEL_*.",
+    "es": "Nivel de effort desconocido '{0}'. Admitidos: auto / low(standard) / medium / high(extended) o THINKING_LEVEL_*.",
+    "fr": "Niveau d'effort inconnu '{0}'. Valeurs : auto / low(standard) / medium / high(extended) ou THINKING_LEVEL_*.",
+    "de": "Unbekannte Effort-Stufe '{0}'. Unterstützt: auto / low(standard) / medium / high(extended) oder THINKING_LEVEL_*."
   },
   "未知的模型标识 '{0}'。支持类别别名: {1}；当前账号实时模型: {2}；或传入 16 位十六进制 modeId（可用 `agx models` 查看详情）。": {
     "en": "Unknown model identifier '{0}'. Supported tier aliases: {1}; account live models: {2}; or pass a 16-hex `modeId` (run `agx models` for details).",

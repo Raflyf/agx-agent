@@ -439,7 +439,6 @@ RELAY_EFFORT_CHOICES: tuple[tuple[str, str], ...] = (
     ("low", "Low"),
     ("medium", "Medium"),
     ("high", "High"),
-    ("extra-high", "Extra High"),
 )
 
 
@@ -491,7 +490,7 @@ Always determine `host_session_key` from `[Gemini Web Selector Context]` or `<us
    - `off`: call `agx_mcp_model(session_key=<host_session_key>, relay_enabled=False)` and confirm return to host model.
    - `reset`: call `agx_mcp_model(session_key=<host_session_key>, reset_context=True)` to start a fresh remote `c_xxx` session.
    - `bind <target>`: call `agx_mcp_model(session_key=<host_session_key>, relay_enabled=True, bind_conversation=<target>)`.
-   - `<model> [effort]`: call `agx_mcp_model(session_key=<host_session_key>, relay_enabled=True, model=<model>, effort=<effort>)`. Effort accepts `auto`, `low`, `medium`, `high`, `extra-high` (aliases: `max`, `xhigh`, `deep-think`).
+   - `<model> [effort]`: call `agx_mcp_model(session_key=<host_session_key>, relay_enabled=True, model=<model>, effort=<effort>)`. Effort accepts `auto`, `low`, `medium`, `high`.
    - If `routing_notices` is returned, report it to the user before continuing.
    - If the user also included a question/task after the model or command, delegate the turn to `invoke_subagent(TypeName="gemini-web", Model="flash_lite", Role="{sub_role}", Prompt=...)` passing `host_session_key`.
 """
@@ -499,7 +498,7 @@ Always determine `host_session_key` from `[Gemini Web Selector Context]` or `<us
 
 def _build_effort_skill_md() -> str:
     effort_desc = _sanitize_single_line(
-        i18n.tr("Gemini Web 思考强度选择器 — 手动选择 auto/low/medium/high/extra-high（max），不切换当前模型。")
+        i18n.tr("Gemini Web 思考强度选择器 — 手动选择 auto/low/medium/high，不切换当前模型。")
     )
     effort_q = i18n.tr("选择思考强度 / effort：")
     effort_lines = _effort_menu_lines()
@@ -588,13 +587,13 @@ def _build_claude_one_click_cmd_md(preset: dict[str, str]) -> str:
 
 def _build_claude_effort_cmd_md() -> str:
     effort_desc = json.dumps(
-        _sanitize_single_line(i18n.tr("Gemini Web · 手动选择思考强度 effort（auto/low/medium/high/extra-high）")),
+        _sanitize_single_line(i18n.tr("Gemini Web · 手动选择思考强度 effort（auto/low/medium/high）")),
         ensure_ascii=False,
     )
     options = "\n".join(f"- `{label}` -> `effort=\"{val}\"`" for val, label in RELAY_EFFORT_CHOICES)
     return f"""---
 description: {effort_desc}
-argument-hint: "[auto|low|medium|high|extra-high]"
+argument-hint: "[auto|low|medium|high]"
 ---
 
 User invoked `/gemini-web-effort $ARGUMENTS`.
@@ -693,7 +692,7 @@ def _build_opencode_effort_cmd_md() -> str:
     options = "\n".join(f"- `{label}` -> `effort=\"{val}\"`" for val, label in RELAY_EFFORT_CHOICES)
     return (
         "---\n"
-        'description: "Gemini Web · Choose thinking effort manually (auto/low/medium/high/extra-high) without switching model"\n'
+        'description: "Gemini Web · Choose thinking effort manually (auto/low/medium/high) without switching model"\n'
         "---\n\n"
         "You are running inside OpenCode. The agx MCP server (server name `agx`, tools prefixed `agx_`) is the relay.\n\n"
         "1. Determine `session_key`: use `host_session_key` from `[Gemini Web Selector Context]` (active OpenCode `ses_...` id); fallback `<workspace>-main`.\n"
@@ -944,7 +943,7 @@ def _build_generic_effort_cmd_md(*, harness_label: str, fallback_key: str) -> st
     options = "\n".join(f"   - `{label}` -> `effort=\"{val}\"`" for val, label in RELAY_EFFORT_CHOICES)
     return (
         "---\n"
-        'description: "Gemini Web · Choose thinking effort manually (auto/low/medium/high/extra-high) without switching model"\n'
+        'description: "Gemini Web · Choose thinking effort manually (auto/low/medium/high) without switching model"\n'
         "---\n\n"
         f"You are running inside {harness_label}. The agx MCP server (`agx`, tools `agx_*`) is the sticky Gemini Web relay.\n\n"
         f"1. Determine `session_key`: use your active session/conversation id if available, otherwise `{fallback_key}`.\n"
@@ -1339,7 +1338,7 @@ def materialize_antigravity_plugin(
         "# AGX Gemini Web Subagent Selector\n\n"
         "Select Gemini Web models directly from the `/` dropdown or `/agents` picker while offloading all MCP polling to an isolated `flash_lite` Subagent:\n\n"
         "- `/gemini-web` — Interactive single-select popup for your account's Gemini Web models (with effort picker)\n"
-        "- `/gemini-web-effort` — Manual thinking effort picker (auto / low / medium / high / extra-high)\n"
+        "- `/gemini-web-effort` — Manual thinking effort picker (auto / low / medium / high)\n"
         f"{slash_bullets}\n"
         "- `/gemini-web-off` — Disable Subagent forwarding and return to the host model\n",
         encoding="utf-8",

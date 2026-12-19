@@ -85,7 +85,7 @@ class WebChannelDefaultAndReconnectTests(unittest.TestCase):
         self.assertEqual(ga.resolve_effective_transport("webchannel", defs, no_sig_ck), "webchannel")
         self.assertEqual(ga.resolve_effective_transport("http", defs, full_ck), "http")
 
-    def test_default_effort_is_high_and_max_maps_to_extended(self) -> None:
+    def test_default_effort_is_high_and_highest_tier_is_extended(self) -> None:
         self.assertEqual(uc.DEFAULT_USER_CONFIG["defaults"]["effort"], "high")
         self.assertEqual(ga.BUILTIN_DEFAULTS["effort"], "high")
         with mock.patch.object(uc, "load_raw_disk_config", return_value={}):
@@ -99,13 +99,15 @@ class WebChannelDefaultAndReconnectTests(unittest.TestCase):
             )
             self.assertEqual(rec_eff, "high")
 
-        # high / max / xhigh / extra-high all map to THINKING_LEVEL_EXTENDED(2) so server never downgrades to STANDARD(1)
-        for alias in ("high", "extended", "max", "xhigh", "extra-high", "x-high"):
+        # Only auto/low/medium/high are exposed; high/extended map to THINKING_LEVEL_EXTENDED(2).
+        for alias in ("high", "extended"):
             self.assertEqual(ga.resolve_effort_spec(alias), ("THINKING_LEVEL_EXTENDED", 2))
-        self.assertEqual(ga.resolve_effort_spec("deep-think"), ("THINKING_LEVEL_DEEP_THINK", 3))
         self.assertEqual(ga.resolve_effort_spec("auto"), ("THINKING_LEVEL_UNSPECIFIED", 0))
         self.assertEqual(ga.resolve_effort_spec("low"), ("THINKING_LEVEL_STANDARD", 1))
         self.assertEqual(ga.resolve_effort_spec("medium"), ("THINKING_LEVEL_MEDIUM", 4))
+        for removed in ("max", "xhigh", "extra-high", "x-high", "deep", "deep-think"):
+            with self.assertRaises(ValueError):
+                ga.resolve_effort_spec(removed)
 
     def test_summary_is_failure_flags_routed_empty_cutoff(self) -> None:
         self.assertTrue(
@@ -206,7 +208,7 @@ class WebChannelDefaultAndReconnectTests(unittest.TestCase):
                 state,
                 cookie,
                 model="carbon",
-                effort="max",
+                effort="high",
                 transport="webchannel",
                 timeout=30,
                 persist_conversation=False,
@@ -518,23 +520,27 @@ class ModelCatalogRefreshAndNoticeTests(unittest.TestCase):
         self.assertIn("carbon", gw_notices[0])
         self.assertIn("4 Neon", gw_notices[0])
 
-    def test_mcp_extra_high_and_task_view_surface_routing_notices(self) -> None:
+    def test_mcp_effort_and_task_view_surface_routing_notices(self) -> None:
         notices: list[str] = []
         with mock.patch.object(ga, "_load_user_cfg", return_value={}):
             m_val, e_val = ms._parse_mcp_model_and_effort(
-                "carbon", "extra-high", self._pro_only_state(), notices=notices
+                "carbon", "high", self._pro_only_state(), notices=notices
             )
-        self.assertEqual((m_val, e_val), ("carbon", "extra-high"))
+        self.assertEqual((m_val, e_val), ("carbon", "high"))
         self.assertEqual(ga.resolve_effort_spec(e_val), ("THINKING_LEVEL_EXTENDED", 2))
         self.assertEqual(len(notices), 1)
         self.assertIn("carbon", notices[0])
         self.assertIn("4 Neon", notices[0])
 
-        self.assertEqual(ms._parse_mcp_model_and_effort(None, "xhigh", self._pro_only_state())[1], "max")
+        self.assertEqual(ms._parse_mcp_model_and_effort(None, "extended", self._pro_only_state())[1], "high")
         self.assertEqual(
-            ms._parse_mcp_model_and_effort("neon-extra-high", None, self._pro_only_state()),
-            ("neon", "max"),
+            ms._parse_mcp_model_and_effort("neon-xhigh", None, self._pro_only_state()),
+            ("neon", "high"),
         )
+        with mock.patch.object(ga, "_load_user_cfg", return_value={}):
+            for removed in ("max", "xhigh", "extra-high"):
+                with self.assertRaises(ValueError):
+                    ms._parse_mcp_model_and_effort(None, removed, self._pro_only_state())
         view = ms._public_task_view({
             "task_id": "gt_test",
             "status": "completed",

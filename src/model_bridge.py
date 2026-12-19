@@ -155,11 +155,9 @@ def resolve_tier_selector_slug(tier: str, state: dict[str, Any] | None = None) -
 
 # 模型名末尾携带的可选思考档位后缀（仅当剥离后缀后仍是合法模型名时生效）
 EFFORT_SUFFIX_RULES: tuple[tuple[str, str], ...] = (
-    ("-deep-think", "max"),
-    ("-extra-high", "max"),
-    ("-xhigh", "max"),
-    ("-x-high", "max"),
-    ("-max", "max"),
+    ("-deep-think", "high"),
+    ("-xhigh", "high"),
+    ("-max", "high"),
     ("-extended", "high"),
     ("-high", "high"),
     ("-medium", "medium"),
@@ -1298,7 +1296,7 @@ def compile_openai_chat_to_prompt(
                 effort = "low"
         elif not effort and isinstance(thinking_obj.get("budget_tokens"), (int, float)):
             b = int(thinking_obj["budget_tokens"])
-            effort = "low" if b <= 2048 else ("medium" if b <= 8192 else ("high" if b <= 24576 else "max"))
+            effort = "low" if b <= 2048 else ("medium" if b <= 8192 else "high")
 
     if not effort:
         re_eff = str(body.get("reasoning_effort") or "").strip().lower()
@@ -1309,8 +1307,8 @@ def compile_openai_chat_to_prompt(
                 "low": "low",
                 "medium": "medium",
                 "high": "high",
-                "xhigh": "max",
-                "max": "max",
+                "xhigh": "high",
+                "max": "high",
             }
             effort = eff_map.get(re_eff, re_eff)
 
@@ -1693,14 +1691,14 @@ def compile_anthropic_messages_to_prompt(
             include_thinking_block = True
             if not effort and isinstance(thinking_cfg.get("budget_tokens"), (int, float)):
                 b = int(thinking_cfg["budget_tokens"])
-                effort = "low" if b <= 2048 else ("medium" if b <= 8192 else ("high" if b <= 24576 else "max"))
+                effort = "low" if b <= 2048 else ("medium" if b <= 8192 else "high")
         elif ttype == "disabled" and not effort:
             effort = "low"
 
     output_cfg = body.get("output_config")
     if not effort and isinstance(output_cfg, dict) and output_cfg.get("effort"):
         oc_eff = str(output_cfg["effort"]).strip().lower()
-        effort = "max" if oc_eff in ("max", "xhigh") else oc_eff
+        effort = "high" if oc_eff in ("max", "xhigh") else oc_eff
 
     if not effort:
         effort = model_inferred_effort or (default_effort or "").strip().lower() or "high"

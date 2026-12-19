@@ -248,7 +248,7 @@ class GatewayPoolRoutingAndFailoverTests(_IsolatedAgxHomeTestCase):
             self.assertEqual(len(observed_turns), 1)
             self.assertEqual(observed_turns[0]["account"], "pro-slot")
             self.assertEqual(observed_turns[0]["mode_id"], "3333333333333333")
-            self.assertEqual(observed_turns[0]["effort"], "max")
+            self.assertEqual(observed_turns[0]["effort"], "high")
             # Active slot pointer and last_conversation must remain untouched
             self.assertEqual(ap.load_pool_config()["active"], "plus-slot")
             self.assertEqual(
@@ -749,7 +749,7 @@ class CliCdpTuiMcpIntegrationTests(_IsolatedAgxHomeTestCase):
                     "conversation_id": "",
                     "parent_request_id": "",
                     "parent_response_id": "",
-                    "pending_request": {"prompt": "Deep audit", "model": "carbon", "effort": "max", "timeout": 60},
+                    "pending_request": {"prompt": "Deep audit", "model": "carbon", "effort": "high", "timeout": 60},
                 },
             )
         with mock.patch.object(ga, "stream_gemini_turn", side_effect=_fake_mcp_turn):
@@ -826,7 +826,8 @@ class CliCdpTuiMcpIntegrationTests(_IsolatedAgxHomeTestCase):
             self.assertFalse((c_cmds / "gemini-web-stale-model.md").exists())
             self.assertTrue((c_cmds / "gemini-web-neon.md").is_file())
             effort_cmd = (c_cmds / "gemini-web-effort.md").read_text(encoding="utf-8")
-            self.assertIn("extra-high", effort_cmd)
+            self.assertIn("auto/low/medium/high", effort_cmd)
+            self.assertNotIn("extra-high", effort_cmd)
             self.assertIn("routing_notices", effort_cmd)
             self.assertFalse((fake_home / ".claude" / "settings.json").exists())
             self.assertFalse((fake_home / ".claude" / "hooks" / "agx_gemini_web_hook.py").exists())

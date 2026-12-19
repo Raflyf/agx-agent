@@ -39,6 +39,7 @@ MODULES = (
     "model_bridge.py",
     "snapgent_bridge.py",
     "svg_render.py",
+    "swarm_manager.py",
     "tui_app.py",
     "user_config.py",
     "vertex_gateway.py",

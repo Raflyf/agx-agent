@@ -962,6 +962,7 @@ def run_snapgent_loop(
     timeout_per_turn: int = 600,
     on_step: Callable[[int, str], None] | None = None,
     cancel_event: Any = None,
+    extra_clients: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run Gemini Web in an autonomous MCP tool-calling loop backed by snapgentV4."""
     import agx_cli as ga
@@ -1012,6 +1013,11 @@ def run_snapgent_loop(
             local_cli = BuiltinLocalClient(cwd=eff_cwd)
             local_cli.start()
             clients["local"] = local_cli
+
+        for extra_name, extra_cli in (extra_clients or {}).items():
+            name = str(extra_name or "").strip()
+            if name and name not in clients and extra_cli is not None:
+                clients[name] = extra_cli
 
         tool_catalog, tool_lookup, schemas_by_server = _format_tool_catalog(clients)
         global_ctx = _load_global_context(eff_cwd)

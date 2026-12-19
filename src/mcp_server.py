@@ -334,8 +334,14 @@ def _get_win32_process_create_time(pid: int) -> int:
         return 0
 
 
-def _is_expected_worker_alive(pid: int, task_id: str, expected_create_time: int = 0) -> bool:
-    """校验 PID 存活且对应当前 task_id 的 _mcp-worker（防止 OS PID 复用误判/误杀）。"""
+def _is_expected_worker_alive(
+    pid: int,
+    task_id: str,
+    expected_create_time: int = 0,
+    *,
+    marker: str = "_mcp-worker",
+) -> bool:
+    """校验 PID 存活且对应当前 task_id 的后台 Worker（默认 _mcp-worker；swarm 传 _swarm-worker）。"""
     if not isinstance(pid, int) or pid <= 1:
         return False
     if sys.platform == "win32":
@@ -372,7 +378,7 @@ def _is_expected_worker_alive(pid: int, task_id: str, expected_create_time: int 
     alive, cmd = ga.inspect_posix_pid(pid)
     if not alive or not cmd:
         return False
-    return ("_mcp-worker" in cmd) and (task_id in cmd)
+    return (marker in cmd) and (task_id in cmd)
 
 
 def _reconcile_task_unlocked(task_id: str, task: dict[str, Any]) -> dict[str, Any]:
@@ -2015,6 +2021,96 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
     },
+    {
+        "name": "agx_swarm",
+        "description": (
+            "Gemini Web swarm coordinator (Antigravity `/swarm` semantics): the host stays the orchestrator; "
+            "add Gemini Web worker agents that share an append-only board, wake each other with @name/@all mentions, "
+            "wait at zero cost until mentioned, and report back with `@coordinator`. "
+            "Actions: status (latest or given swarm) | models (selectable worker models/efforts) | "
+            "add (create/join swarm with name+brief, or tasks[]/n for a named group) | "
+            "model (switch a waiting worker or coordinator defaults) | kill (permanent) | title | cancel."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["status", "models", "add", "model", "kill", "title", "cancel"],
+                    "description": "必填：swarm 操作",
+                },
+                "swarm_id": {"type": "string", "description": "可选：指定 swarm（省略时用当前 session_key 最近活跃的 swarm）"},
+                "session_key": {"type": "string", "default": "default", "description": "宿主会话标识（建议传当前宿主 conversationId）"},
+                "title": {"type": "string", "description": "可选：swarm 标题"},
+                "name": {"type": "string", "description": "worker 名（add 单个 worker 时必填；n/tasks 时作为分组基础名；model/kill 时指定目标 worker）"},
+                "brief": {"type": "string", "description": "add 时必填：worker 任务说明"},
+                "tasks": {"type": "array", "items": {"type": "string"}, "description": "add 时可选：任务切片数组，生成 <name>-1..N 的同组 worker"},
+                "n": {"type": "integer", "minimum": 1, "maximum": 16, "description": "add 时可选：按同一 brief 复制 N 个同组 worker"},
+                "model": {"type": "string", "description": "可选：worker 模型（省略时沿用会话/默认模型）"},
+                "effort": {"type": "string", "enum": ["auto", "low", "medium", "high"], "description": "可选：思考强度"},
+                "cwd": {"type": "string", "description": "可选：worker 工作目录"},
+                "max_steps": {"type": "integer", "minimum": 1, "maximum": 40, "default": 15, "description": "每轮最大工具调用步数"},
+                "max_rounds": {"type": "integer", "minimum": 1, "maximum": 30, "default": 8, "description": "每个 worker 最大唤醒轮数"},
+                "max_concurrency": {"type": "integer", "minimum": 1, "maximum": 8, "default": 3, "description": "同时运行的 worker 上限"},
+                "new_swarm": {"type": "boolean", "default": False, "description": "add 时强制开启新 swarm（不加入当前会话 swarm）"},
+                "include_global_mcps": {"type": "boolean", "default": False, "description": "worker 是否同时加载全局 MCP 配置"},
+                "all_mcps": {"type": "boolean", "default": False, "description": "worker 是否启用 snapgent 配置里的全部 MCP"},
+                "include_mcps": {"type": "array", "items": {"type": "string"}, "description": "worker 额外启用的 MCP 名称"},
+                "max_text_chars": {"type": "integer", "minimum": 500, "maximum": 60000, "default": 16000, "description": "返回文本预算"},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
+    },
+    {
+        "name": "agx_swarm_post",
+        "description": "Coordinator posts to the shared swarm board; `@worker`, group name, or `@all` wakes waiting workers, who work and reply on the same board. Returns seq and which workers were woken.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "必填：留言内容（@name / @all 触发唤醒）"},
+                "swarm_id": {"type": "string", "description": "可选：指定 swarm"},
+                "session_key": {"type": "string", "default": "default", "description": "宿主会话标识"},
+            },
+            "required": ["text"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
+    },
+    {
+        "name": "agx_swarm_read_board",
+        "description": "Read swarm board messages from a sequence cursor (`since`) or the latest N, bounded by limit and max_chars; includes member statuses and next cursor.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "swarm_id": {"type": "string", "description": "可选：指定 swarm"},
+                "session_key": {"type": "string", "default": "default", "description": "宿主会话标识"},
+                "since": {"type": "integer", "minimum": 0, "description": "可选：只读 seq 大于该值的留言"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50, "description": "最多返回条数"},
+                "max_chars": {"type": "integer", "minimum": 1000, "maximum": 60000, "default": 16000, "description": "返回文本最大字符数"},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    },
+    {
+        "name": "agx_swarm_wait",
+        "description": "Long-poll the swarm board up to wait_seconds (max 55): returns as soon as any message posts after `since`, or on timeout/cancel.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "swarm_id": {"type": "string", "description": "可选：指定 swarm"},
+                "session_key": {"type": "string", "default": "default", "description": "宿主会话标识"},
+                "since": {"type": "integer", "minimum": 0, "default": 0, "description": "只等待 seq 大于该值的留言"},
+                "wait_seconds": {"type": "number", "minimum": 0, "maximum": 55, "default": 25, "description": "最长等待秒数"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50, "description": "最多返回条数"},
+                "max_chars": {"type": "integer", "minimum": 1000, "maximum": 60000, "default": 16000, "description": "返回文本最大字符数"},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    },
 ]
 
 MCP_TOOLS = TOOL_DEFINITIONS
@@ -2056,6 +2152,51 @@ def _tool_snapgent_run(args: dict[str, Any]) -> dict[str, Any]:
     return _tool_relay_chat(forwarded)
 
 
+def _tool_swarm(args: dict[str, Any]) -> dict[str, Any]:
+    """Gemini Web swarm coordinator: host stays orchestrator, workers share a board."""
+    action = str(args.get("action") or "").strip().lower()
+    state: dict[str, Any] | None = None
+    if action in ("add", "models", "model"):
+        state, _ = _load_auth_or_auto_refresh()
+    forwarded = dict(args)
+    if action == "add" and state is not None:
+        defaults = ga.get_effective_defaults(state)
+        raw_sk = str(args.get("session_key") or "default").strip() or "default"
+        def_model = str(defaults.get("model") or "auto")
+        def_effort = str(defaults.get("effort") or "high")
+        try:
+            with _relay_flock(raw_sk) as sk:
+                rel = _read_relay_unlocked(sk)
+            def_model = str(rel.get("model") or def_model)
+            def_effort = str(rel.get("effort") or def_effort)
+            forwarded.setdefault("session_key", str(rel.get("session_key") or raw_sk))
+        except Exception:  # noqa: BLE001
+            pass
+        forwarded["_default_model"] = def_model
+        forwarded["_default_effort"] = def_effort
+    import swarm_manager as sm
+
+    return sm.swarm_action(forwarded, state=state)
+
+
+def _tool_swarm_post(args: dict[str, Any]) -> dict[str, Any]:
+    import swarm_manager as sm
+
+    return sm.post_message(dict(args))
+
+
+def _tool_swarm_read_board(args: dict[str, Any]) -> dict[str, Any]:
+    import swarm_manager as sm
+
+    return sm.read_board(dict(args))
+
+
+def _tool_swarm_wait(args: dict[str, Any]) -> dict[str, Any]:
+    import swarm_manager as sm
+
+    return sm.wait_for_board(dict(args))
+
+
 _TOOL_HANDLERS = {
     "agx_auth_status": _tool_auth_status,
     "agx_conversations_list": _tool_conversations_list,
@@ -2067,6 +2208,10 @@ _TOOL_HANDLERS = {
     "agx_mcp_model": _tool_mcp_model,
     "agx_relay_chat": _tool_relay_chat,
     "agx_snapgent_run": _tool_snapgent_run,
+    "agx_swarm": _tool_swarm,
+    "agx_swarm_post": _tool_swarm_post,
+    "agx_swarm_read_board": _tool_swarm_read_board,
+    "agx_swarm_wait": _tool_swarm_wait,
 }
 
 
@@ -2105,7 +2250,11 @@ def _handle_jsonrpc_message(msg: dict[str, Any], *, readonly: bool = False) -> d
                     "Use the Host Direct Exception ONLY for truly trivial micro-actions (tiny typo/one-word tweak, simple status/ping), ordinary light casual conversation/chit-chat, relay-management commands, or when the user explicitly asks for the host; when in doubt, forward to Gemini Web. "
                     "2) Poll long tasks via `agx_task_status(task_id=..., wait_seconds=55)`. "
                     "3) Run Orchestrator Verification & Triage on disk/runtime before reporting completion; fix minor localized issues on host or escalate complex bugs to `model='neon', effort='high'`. "
-                    "4) If `needs_approval` is returned, show exact details and get user consent before `agx_task_reply(user_confirmed=true)`."
+                    "4) If `needs_approval` is returned, show exact details and get user consent before `agx_task_reply(user_confirmed=true)`. "
+                    "5) Swarm mode (Antigravity `/swarm` semantics): keep the host as coordinator only — add Gemini Web workers with "
+                    "`agx_swarm(action='add', session_key=..., name=..., brief=..., tasks=[...] or n=...)`, post work with `agx_swarm_post(text='@name ...')`, "
+                    "follow the shared board with `agx_swarm_read_board` / `agx_swarm_wait`; waiting workers cost nothing, wake on @name/@all mentions, "
+                    "message each other directly, and report final results to `@coordinator` for host verification."
                 ),
             },
         }

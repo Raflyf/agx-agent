@@ -26,6 +26,11 @@
 3. **Adaptive Long-Poll &amp; Token-Saving Relay**
    - Raised `MAX_WAIT_SECONDS` from `25s` to `55s` for `agx_task_status` and added adaptive `schedule` backoff in `agx-relay` subagents (`35s` -> `55s` / `60s` sleep) to avoid rapid polling turns during long coding generations.
 
+4. **Gemini Web Swarm Mode (`agx_swarm`)**
+   - Antigravity `/swarm` semantics on top of the Gemini Web relay: the host model stays the **coordinator only**, summons multiple independent Gemini Web workers (each with its own remote conversation and local workspace/MCP tools), and coordinates them through a shared append-only board with `@name` / `@all` mention wakeups.
+   - Waiting workers cost nothing until named, collaboration happens agent-to-agent (`swarm__post_message`, `swarm__read_board`, `swarm__list_agents`), and every worker round is bounded (`max_rounds`, `max_steps`) and capped by a thread pool (`max_concurrency`, default 3, max 8). `kill` is permanent, `cancel` terminates the detached worker and all members.
+   - Coordinator tools: `agx_swarm` (`status` / `models` / `add` / `model` / `kill` / `title` / `cancel`), `agx_swarm_post`, `agx_swarm_read_board`, `agx_swarm_wait`. State lives under `~/.config/agx/mcp_swarms/`.
+
 ---
 
 ## Quick Start
@@ -80,6 +85,24 @@ Useful flags:
 - `--all-mcps` / `--mcp <name>`: Enable extra servers from `snapgent` `config.json` (e.g. `figcraft`, `rea`, `word`).
 - `--config <path>`: Explicit path to `snapgent` `config.json` (or set env `AGX_SNAPGENT_CONFIG`).
 
+### 3. Gemini Web Swarm Mode (MCP `agx_swarm`)
+
+Keep the host model as the orchestrator and summon multiple Gemini Web workers that work and communicate with each other on a shared board:
+
+```text
+agx_swarm(action="add", session_key="<host session>", name="audit", brief="Review slice", tasks=["frontend", "backend"])
+agx_swarm_post(text="@audit-1 report findings so far; @audit-2 verify build")
+agx_swarm_read_board(since=0)
+agx_swarm_wait(since=<last seq>, wait_seconds=55)
+agx_swarm(action="model", name="audit-1", model="neon", effort="high")   # only while waiting/stopped
+agx_swarm(action="kill", name="audit-1")   # permanent
+agx_swarm(action="cancel")                 # stop swarm + detached worker
+```
+
+- `action="add"` creates (or joins) the active swarm for `session_key`; `new_swarm=true` forces a fresh one. A single worker uses `name` + `brief`; a group uses `name` + `brief` + `tasks=[...]` or `n=N` (workers named `<name>-1..N`, group-mentionable as `@<name>`).
+- Workers wake on `@name`, group name, or `@all`; `@coordinator` reaches the host. Waiting/stopped workers sleep at zero cost. `max_rounds` (default 8, max 30) caps a worker's wakeup rounds; hitting the cap sets it `stopped` (mention blocked) until a new worker is added.
+- Manual effort tiers stay `auto` / `low` / `medium` / `high`; model/effort switches for a worker are only allowed while it is `waiting` or `stopped`.
+
 ---
 
 ## Multi-Harness Integration (`agx mcp-agent install`)
@@ -106,7 +129,7 @@ agx mcp-agent install
 
 | Feature | Command | Details |
 |---|---|---|
-| **Stdio MCP Server** | `agx mcp-serve` | Exposes `agx_auth_status`, `agx_conversations_list`, `agx_conversation_read`, `agx_task_start`, `agx_task_status`, `agx_task_reply`, `agx_task_cancel`, `agx_mcp_model`, `agx_relay_chat`, `agx_snapgent_run` |
+| **Stdio MCP Server** | `agx mcp-serve` | Exposes `agx_auth_status`, `agx_conversations_list`, `agx_conversation_read`, `agx_task_start`, `agx_task_status`, `agx_task_reply`, `agx_task_cancel`, `agx_mcp_model`, `agx_relay_chat`, `agx_snapgent_run`, `agx_swarm`, `agx_swarm_post`, `agx_swarm_read_board`, `agx_swarm_wait` |
 | **Remote Streamable HTTP MCP** | `agx mcp-http start --daemon` | Local `127.0.0.1:18088` + Tailscale Funnel HTTPS support + HMAC `agt1` tokens |
 | **Tri-Protocol API Gateway** | `agx gateway start --daemon` | OpenAI (`/v1/chat/completions`, `/v1/responses`), Anthropic (`/v1/messages`), Gemini/Vertex (`:streamGenerateContent`) on `127.0.0.1:18080` |
 | **IDE Connectors** | `agx connect opencode --write` / `agx connect codex --write` | Register `agx` models directly in OpenCode or Codex CLI |

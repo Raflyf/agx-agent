@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Unit tests for Gemini Web swarm orchestration: board, mentions, wakeups, caps, kill, cancel."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SRC_DIR = REPO_ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+import agx_cli as ga  # noqa: E402
+import mcp_server as ms  # noqa: E402
+import snapgent_bridge as sb  # noqa: E402
+import swarm_manager as sm  # noqa: E402
+
+
+_STATE = {"logged_in": True, "available_models": []}
+
+
+class _SwarmTestBase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base_dir = Path(self._tmp.name)
+        self._patches = [
+            mock.patch.dict("os.environ", {"AGX_HOME": str(self.base_dir)}, clear=False),
+            mock.patch.object(ga, "BASE_DIR", self.base_dir),
+            mock.patch.object(sm, "_spawn_detached_swarm_worker", return_value=424242),
+            mock.patch.object(sm, "_process_create_time", return_value=777),
+            mock.patch.object(sm, "_terminate_worker_pid", return_value=False),
+        ]
+        for p in self._patches:
+            p.start()
+
+    def tearDown(self) -> None:
+        for p in reversed(self._patches):
+            p.stop()
+        self._tmp.cleanup()
+
+    def _add(self, **args: object) -> dict:
+        payload = {
+            "action": "add",
+            "session_key": "sess-unit",
+            "model": "auto",
+            "effort": "high",
+        }
+        payload.update(args)
+        state = payload.pop("_state", _STATE)
+        return sm.swarm_action(payload, state=state)
+
+    def _set_members_waiting(self, sid: str, names: list[str] | None = None) -> None:
+        with sm._swarm_flock(sid):
+            swarm = sm._read_swarm_file(sid)
+            assert swarm is not None
+            for nm, member in (swarm.get("members") or {}).items():
+                if names is None or nm in names:
+                    if member.get("status") != "killed":
+                        member["status"] = "waiting"
+            swarm["queue"] = []
+            sm._write_swarm_unlocked(swarm)
+
+
+class SwarmLifecycleTests(_SwarmTestBase):
+    def test_add_creates_swarm_member_and_spawns_worker(self) -> None:
+        view = self._add(name="alpha", brief="audit the parser")
+        sid = view["swarm_id"]
+        self.assertTrue(sm.SWARM_ID_RE.fullmatch(sid))
+        self.assertTrue(view["created_swarm"])
+        self.assertEqual(view["added"], ["alpha"])
+        self.assertEqual([m["name"] for m in view["members"]], ["alpha"])
+        member = view["members"][0]
+        self.assertEqual(member["status"], "working")
+        self.assertEqual(member["model"], "auto")
+        self.assertEqual(member["effort"], "high")
+        self.assertEqual(member["max_rounds"], sm.DEFAULT_MAX_ROUNDS)
+        self.assertEqual(view["queue"], ["alpha"])
+        self.assertEqual(sm._spawn_detached_swarm_worker.call_count, 1)
+
+    def test_add_tasks_and_group_mention_wakeup(self) -> None:
+        with mock.patch.object(sm, "_worker_alive", return_value=True):
+            view = self._add(name="audit", brief="review slice", tasks=["frontend", "backend"])
+            sid = view["swarm_id"]
+            names = [m["name"] for m in view["members"]]
+            self.assertEqual(names, ["audit-1", "audit-2"])
+            self._set_members_waiting(sid)
+            posted = sm.post_message({"swarm_id": sid, "text": "@audit please report"})
+            self.assertEqual(sorted(posted["woke"]), ["audit-1", "audit-2"])
+
+    def test_mentions_wake_only_named_worker_and_at_all_wakes_everyone(self) -> None:
+        with mock.patch.object(sm, "_worker_alive", return_value=True):
+            self._add(name="alpha", brief="part A")
+            view = self._add(name="beta", brief="part B")
+            sid = view["swarm_id"]
+            self._set_members_waiting(sid)
+            posted = sm.post_message({"swarm_id": sid, "text": "@alpha status?"})
+            self.assertEqual(posted["woke"], ["alpha"])
+            swarm = sm._read_swarm_file(sid)
+            assert swarm is not None
+            self.assertEqual(swarm["members"]["alpha"]["status"], "working")
+            self.assertEqual(swarm["members"]["beta"]["status"], "waiting")
+            self.assertEqual(swarm["queue"], ["alpha"])
+            self._set_members_waiting(sid)
+            posted_all = sm.post_message({"swarm_id": sid, "text": "@all sync up"})
+            self.assertEqual(sorted(posted_all["woke"]), ["alpha", "beta"])
+
+    def test_worker_board_post_wakes_peer_and_cannot_post_when_killed(self) -> None:
+        with mock.patch.object(sm, "_worker_alive", return_value=True):
+            self._add(name="alpha", brief="part A")
+            view = self._add(name="beta", brief="part B")
+            sid = view["swarm_id"]
+            self._set_members_waiting(sid)
+            client = sm.SwarmToolClient(sid, "alpha")
+            self.assertIn("swarm__post_message", sb._format_tool_catalog({"swarm": client})[1])
+            ok, msg = client.call_tool("post_message", {"text": "@beta need your number"})
+            self.assertTrue(ok, msg)
+            swarm = sm._read_swarm_file(sid)
+            assert swarm is not None
+            self.assertEqual(swarm["members"]["beta"]["status"], "working")
+            self.assertIn("beta", swarm["queue"])
+            ok_list, listing = client.call_tool("list_agents", {})
+            self.assertTrue(ok_list)
+            self.assertIn("alpha", listing)
+            ok_read, board_txt = client.call_tool("read_board", {"since": 0, "limit": 5})
+            self.assertTrue(ok_read)
+            self.assertIn("need your number", board_txt)
+
+            view_kill = sm.swarm_action({"action": "kill", "swarm_id": sid, "name": "alpha"}, state=_STATE)
+            self.assertEqual(view_kill["killed"], "alpha")
+            ok_dead, msg_dead = client.call_tool("post_message", {"text": "still here"})
+            self.assertFalse(ok_dead)
+            self.assertIn("killed", msg_dead)
+
+    def test_kill_is_permanent_and_name_cannot_be_reused(self) -> None:
+        with mock.patch.object(sm, "_worker_alive", return_value=True):
+            view = self._add(name="alpha", brief="part A")
+            sid = view["swarm_id"]
+            self._set_members_waiting(sid)
+            sm.swarm_action({"action": "kill", "swarm_id": sid, "name": "alpha"}, state=_STATE)
+            posted = sm.post_message({"swarm_id": sid, "text": "@alpha wake"})
+            self.assertEqual(posted["woke"], [])
+            with self.assertRaises(ValueError):
+                self._add(swarm_id=sid, name="alpha", brief="again")
+            with self.assertRaises(ValueError):
+                sm.swarm_action({"action": "kill", "swarm_id": sid, "name": "alpha"}, state=_STATE)
+
+    def test_model_switch_resolves_legacy_suffix_and_blocks_working_worker(self) -> None:
+        with mock.patch.object(sm, "_worker_alive", return_value=True):
+            view = self._add(name="alpha", brief="part A", model="neon-xhigh")
+            sid = view["swarm_id"]
+            self.assertEqual(view["members"][0]["model"], "neon")
+            self.assertEqual(view["members"][0]["effort"], "high")
+            with self.assertRaises(ValueError):
+                sm.swarm_action(
+                    {"action": "model", "swarm_id": sid, "name": "alpha", "model": "helium"},
+                    state=_STATE,
+                )
+            self._set_members_waiting(sid)
+            switched = sm.swarm_action(
+                {"action": "model", "swarm_id": sid, "name": "alpha", "model": "helium", "effort": "medium"},
+                state=_STATE,
+            )
+            self.assertEqual(switched["updated"], "alpha")
+            member = next(m for m in switched["members"] if m["name"] == "alpha")
+            self.assertEqual(member["model"], "helium")
+            self.assertEqual(member["effort"], "medium")
+
+    def test_models_action_exposes_effort_tiers(self) -> None:
+        res = sm.swarm_action({"action": "models"}, state=_STATE)
+        self.assertEqual(res["efforts"], ["auto", "low", "medium", "high"])
+        self.assertTrue(res["models"])
+
+    def test_cancel_marks_swarm_cancelled_and_stops_posts(self) -> None:
+        with mock.patch.object(sm, "_worker_alive", return_value=True):
+            view = self._add(name="alpha", brief="part A")
+            sid = view["swarm_id"]
+            res = sm.swarm_action({"action": "cancel", "swarm_id": sid}, state=_STATE)
+            self.assertEqual(res["status"], "cancelled")
+            self.assertEqual(res["members"][0]["status"], "killed")
+            with self.assertRaises(ValueError):
+                sm.post_message({"swarm_id": sid, "text": "anyone?"})
+            board = sm.read_board({"swarm_id": sid})
+            self.assertEqual(board["status"], "cancelled")
+            self.assertEqual(sm._agent_read_board(sid, "alpha", since=0, limit=5)[0], False)
+
+
+class SwarmRoundAndBoardTests(_SwarmTestBase):
+    def test_apply_round_result_requeues_on_unread_mention_and_stops_at_max_rounds(self) -> None:
+        with mock.patch.object(sm, "_worker_alive", return_value=True):
+            view = self._add(name="alpha", brief="part A", max_rounds=2)
+            sid = view["swarm_id"]
+            with sm._swarm_flock(sid):
+                swarm = sm._read_swarm_file(sid)
+                assert swarm is not None
+                member = swarm["members"]["alpha"]
+                member["status"] = "waiting"
+                swarm["queue"] = []
+                sm._append_board_unlocked(swarm, "coordinator", "@alpha more detail needed", wake_mentions=False)
+                sm._write_swarm_unlocked(swarm)
+                res = {"ok": True, "conversation_id": "c_1", "steps": 2, "tool_calls": 3, "text": "done"}
+                sm._apply_round_result_unlocked(swarm, member, res)
+                self.assertEqual(member["status"], "working")
+                self.assertEqual(member["conversation_id"], "c_1")
+                self.assertIn("alpha", swarm["queue"])
+                member["rounds"] = 2
+                member["status"] = "waiting"
+                swarm["queue"] = []
+                sm._append_board_unlocked(swarm, "coordinator", "@alpha one more", wake_mentions=False)
+                sm._apply_round_result_unlocked(swarm, member, res)
+                self.assertEqual(member["status"], "stopped")
+                self.assertTrue(any("max_rounds" in e for e in member["errors"]))
+
+    def test_mention_of_worker_at_max_rounds_is_blocked(self) -> None:
+        with mock.patch.object(sm, "_worker_alive", return_value=True):
+            view = self._add(name="alpha", brief="part A", max_rounds=1)
+            sid = view["swarm_id"]
+            self._set_members_waiting(sid)
+            with sm._swarm_flock(sid):
+                swarm = sm._read_swarm_file(sid)
+                assert swarm is not None
+                swarm["members"]["alpha"]["rounds"] = 1
+                sm._write_swarm_unlocked(swarm)
+            posted = sm.post_message({"swarm_id": sid, "text": "@alpha wake up"})
+            self.assertEqual(posted["woke"], [])
+            self.assertEqual([b["name"] for b in posted["blocked"]], ["alpha"])
+            swarm = sm._read_swarm_file(sid)
+            assert swarm is not None
+            self.assertEqual(swarm["members"]["alpha"]["status"], "waiting")
+
+    def test_read_board_since_and_limit_are_bounded(self) -> None:
+        with mock.patch.object(sm, "_worker_alive", return_value=True):
+            view = self._add(name="alpha", brief="part A")
+            sid = view["swarm_id"]
+            for i in range(4):
+                sm.post_message({"swarm_id": sid, "text": f"message {i}"})
+            res = sm.read_board({"swarm_id": sid, "since": 2, "limit": 2})
+            self.assertEqual([m["seq"] for m in res["messages"]], [3, 4])
+            self.assertTrue(res["truncated"])
+            self.assertEqual(res["next_since"], 4)
+
+    def test_wait_for_board_returns_on_new_post_and_times_out(self) -> None:
+        with mock.patch.object(sm, "_worker_alive", return_value=True):
+            view = self._add(name="alpha", brief="part A")
+            sid = view["swarm_id"]
+            head = view["board_head"]
+
+            def _post_soon() -> None:
+                time.sleep(0.15)
+                sm.post_message({"swarm_id": sid, "text": "worker finished"})
+
+            thread = threading.Thread(target=_post_soon, daemon=True)
+            thread.start()
+            res = sm.wait_for_board({"swarm_id": sid, "since": head, "wait_seconds": 5})
+            thread.join(timeout=2)
+            self.assertEqual(res["status"], "new_post")
+            self.assertEqual(res["messages"][0]["text"], "worker finished")
+
+            timed = sm.wait_for_board(
+                {"swarm_id": sid, "since": res["board_head"], "wait_seconds": 0.05}
+            )
+            self.assertEqual(timed["status"], "timeout")
+            self.assertEqual(timed["messages"], [])
+
+
+class SwarmWiringTests(_SwarmTestBase):
+    def test_mcp_tools_registered_and_handlers_present(self) -> None:
+        names = {t["name"] for t in ms.TOOL_DEFINITIONS}
+        for expected in ("agx_swarm", "agx_swarm_post", "agx_swarm_read_board", "agx_swarm_wait"):
+            self.assertIn(expected, names)
+            self.assertIn(expected, ms._TOOL_HANDLERS)
+        swarm_def = next(t for t in ms.TOOL_DEFINITIONS if t["name"] == "agx_swarm")
+        self.assertEqual(
+            swarm_def["inputSchema"]["properties"]["action"]["enum"],
+            ["status", "models", "add", "model", "kill", "title", "cancel"],
+        )
+        effort_enum = swarm_def["inputSchema"]["properties"]["effort"]["enum"]
+        self.assertEqual(effort_enum, ["auto", "low", "medium", "high"])
+
+    def test_worker_alive_probe_accepts_swarm_marker(self) -> None:
+        self.assertFalse(
+            ms._is_expected_worker_alive(0, "sw_test1234", 0, marker="_swarm-worker")
+        )
+
+    def test_snapgent_loop_accepts_extra_clients(self) -> None:
+        import inspect
+
+        sig = inspect.signature(sb.run_snapgent_loop)
+        self.assertIn("extra_clients", sig.parameters)
+
+    def test_swarm_worker_subcommand_registered(self) -> None:
+        self.assertIn("_swarm-worker", ga.KNOWN_SUBCOMMANDS)
+        parser = ga.build_parser()
+        args = parser.parse_args(["_swarm-worker", "sw_test1234", "tok123"])
+        self.assertEqual(args.swarm_id, "sw_test1234")
+        self.assertEqual(args.worker_token, "tok123")
+        self.assertTrue(callable(args.func))
+
+
+if __name__ == "__main__":
+    unittest.main()

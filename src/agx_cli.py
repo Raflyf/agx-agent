@@ -9707,6 +9707,7 @@ KNOWN_SUBCOMMANDS = frozenset({
     "mcp-serve",
     "mcp-http",
     "_mcp-worker",
+    "_swarm-worker",
     "repl",
     "tui",
     "gateway",
@@ -11148,6 +11149,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_worker.add_argument("task_id")
     p_worker.add_argument("worker_token")
     p_worker.set_defaults(func=_cmd_mcp_worker)
+
+    def _cmd_swarm_worker(args: argparse.Namespace) -> int:
+        import swarm_manager
+
+        return swarm_manager.run_detached_swarm_worker(args.swarm_id, args.worker_token)
+
+    p_swarm_worker = sub.add_parser("_swarm-worker", help=argparse.SUPPRESS)
+    p_swarm_worker.add_argument("swarm_id")
+    p_swarm_worker.add_argument("worker_token")
+    p_swarm_worker.set_defaults(func=_cmd_swarm_worker)
 
     def _cmd_snapgent(args: argparse.Namespace) -> int:
         import snapgent_bridge

@@ -292,7 +292,8 @@ class TestSvgRenderPipeline(unittest.TestCase):
         cache_dir = Path(self._tmp.name) / "agx" / "svg"
         pngs = list(cache_dir.glob(f"svg-{sr._SVG_RASTER_CACHE_VERSION}-*.png"))
         self.assertTrue(pngs)
-        self.assertEqual(stat.S_IMODE(pngs[0].stat().st_mode), 0o600)
+        if os.name != "nt":  # Windows does not expose POSIX permission bits via stat()
+            self.assertEqual(stat.S_IMODE(pngs[0].stat().st_mode), 0o600)
 
     def test_security_xxe_ssrf_sanitization_preserved(self) -> None:
         with self.assertRaises(ValueError):

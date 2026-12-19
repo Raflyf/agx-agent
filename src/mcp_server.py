@@ -243,6 +243,26 @@ def _sync_relay_from_completed_task(task: dict[str, Any]) -> None:
             _write_relay_unlocked(sk, rel)
 
 
+def _maybe_finalize_orchestrator_swarm(task: dict[str, Any], status: str, reason: str = "") -> None:
+    """Auto-finalize a Gemini Web orchestrated swarm when its detached task reaches a terminal state."""
+    sg_cfg = (task.get("pending_request") or {}).get("snapgent")
+    if not isinstance(sg_cfg, dict) or not sg_cfg.get("swarm_orchestrator"):
+        return
+    r_key = str(task.get("relay_session_key") or "").strip()
+    if not r_key:
+        return
+    try:
+        import swarm_manager as sm
+
+        sm.finalize_swarm_for_session(
+            r_key,
+            status=status,
+            reason=reason or f"orchestrator task {task.get('task_id') or ''} {status}".strip(),
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _validate_task_id(task_id: str) -> str:
     tid = str(task_id or "").strip()
     if not TASK_ID_RE.fullmatch(tid):
@@ -435,6 +455,7 @@ def _reconcile_task_unlocked(task_id: str, task: dict[str, Any]) -> dict[str, An
         errs.append(err_msg)
     task["errors"] = errs
     _write_task_unlocked(task_id, task)
+    _maybe_finalize_orchestrator_swarm(task, "failed", f"orchestrator worker exited unexpectedly ({task_id})")
     return task
 
 
@@ -761,13 +782,22 @@ def run_detached_worker(task_id: str, worker_token: str) -> int:
                     cur["parent_response_id"] = str(sg_res["parent_response_id"])
                 if sg_res.get("account_name"):
                     cur["account_name"] = str(sg_res["account_name"])
-                cur["status"] = "cancelled" if sg_res.get("cancelled") else ("completed" if sg_res.get("ok") else "failed")
+                prompts = [dict(p) for p in (sg_res.get("interactive_prompts") or []) if isinstance(p, dict)]
+                cancelled = bool(sg_res.get("cancelled") or (cancel_event is not None and cancel_event.is_set()))
+                ok_sg = bool(sg_res.get("ok")) and not cancelled
+                final_status = _derive_terminal_status(ok_sg, prompts, cancelled)
+                cur["status"] = final_status
                 cur["worker_pid"] = 0
                 cur["worker_create_time"] = 0
                 cur["model_actual"] = str(sg_res.get("model_actual") or "")
+                cur["interactive_prompts"] = prompts
                 mods = list(sg_res.get("modified_files") or [])
+                removed = list(sg_res.get("deleted_files") or [])
+                failures = list(sg_res.get("tool_failures") or [])
                 v_after = bool(sg_res.get("verified_after_write", False))
                 v_checks = list(sg_res.get("verification_checks") or [])
+                cur["deleted_files"] = removed
+                cur["tool_failures"] = failures
                 swarm_hdr = ""
                 if sg_cfg.get("swarm_orchestrator"):
                     try:
@@ -778,9 +808,16 @@ def run_detached_worker(task_id: str, worker_token: str) -> int:
                             swarm_hdr = f" swarm={sid_found}"
                     except Exception:  # noqa: BLE001
                         pass
+                fail_brief = ""
+                if failures:
+                    fail_brief = "; " + "; ".join(
+                        f"step {f.get('step')}:{f.get('tool')}: {str(f.get('error') or '')[:100]}"
+                        for f in failures[:4]
+                    )
                 hdr = (
                     f"[snapgent steps={sg_res.get('steps', 0)}, tool_calls={sg_res.get('tool_calls', 0)}, "
-                    f"verified_after_write={v_after}, checks={v_checks}, modified_files={mods}]{swarm_hdr}\n\n"
+                    f"verified_after_write={v_after}, checks={v_checks}, modified_files={mods}, "
+                    f"deleted_files={removed}, tool_failures={len(failures)}{fail_brief}]{swarm_hdr}\n\n"
                 )
                 txt = hdr + str(sg_res.get("text") or "")
                 cur["text"] = txt
@@ -799,8 +836,23 @@ def run_detached_worker(task_id: str, worker_token: str) -> int:
                             existing_notices.append(notice)
                     cur["routing_notices"] = existing_notices
                 cur["updated_at"] = _utc_now_iso()
+                rounds = list(cur.get("rounds") or [])
+                rounds.append({
+                    "round": len(rounds) + 1,
+                    "prompt_preview": prompt_text[:200],
+                    "status": final_status,
+                    "completed_at": cur["updated_at"],
+                })
+                cur["rounds"] = rounds[-20:]
                 _write_task_unlocked(tid, cur)
-            return 0 if sg_res.get("ok") else 1
+            _sync_relay_from_completed_task(cur)
+            if final_status in ("completed", "failed", "cancelled"):
+                _maybe_finalize_orchestrator_swarm(
+                    cur,
+                    final_status,
+                    f"orchestrator task {tid} {final_status}",
+                )
+            return 0 if ok_sg else 1
 
         result = ga.stream_gemini_turn_pooled(
             prompt_text,
@@ -919,6 +971,8 @@ def run_detached_worker(task_id: str, worker_token: str) -> int:
                 cur["errors"] = [err_detail]
                 cur["updated_at"] = _utc_now_iso()
                 _write_task_unlocked(tid, cur)
+                if cur["status"] in ("failed", "cancelled"):
+                    _maybe_finalize_orchestrator_swarm(cur, cur["status"], f"orchestrator task {tid} {cur['status']}")
         traceback.print_exc(file=sys.stderr)
         return 1
 
@@ -990,6 +1044,10 @@ def _public_task_view(task: dict[str, Any], *, max_text_chars: int = 16000) -> d
         view["code_blocks"] = list(task.get("code_blocks") or [])
         view["interactive_prompts"] = list(task.get("interactive_prompts") or [])
         view["errors"] = list(task.get("errors") or [])
+        if task.get("tool_failures"):
+            view["tool_failures"] = list(task.get("tool_failures") or [])[-12:]
+        if task.get("deleted_files"):
+            view["deleted_files"] = list(task.get("deleted_files") or [])
         if status == "needs_approval":
             view["next_action"] = i18n.tr(
                 "云端沙盒弹出了 154 操作确认卡片。请先向终端用户完整展示 interactive_prompts 中的警告与命令详情，"
@@ -1396,6 +1454,7 @@ def _tool_task_reply(args: dict[str, Any]) -> dict[str, Any]:
         task["live_statuses"] = []
         task["live_text_preview"] = ""
         task["errors"] = []
+        task["interactive_prompts"] = []
         task.pop("routing_notices", None)
         st_rep, _ = _load_auth_or_auto_refresh()
         rep_fm = _validate_mcp_feature_arg(args.get("feature_mode") or prev_req.get("feature_mode"), st_rep)
@@ -1407,6 +1466,7 @@ def _tool_task_reply(args: dict[str, Any]) -> dict[str, Any]:
             "transport": str(args.get("transport") or prev_req.get("transport") or "").strip() or None,
             "feature_mode": rep_fm,
             "timeout": timeout_s,
+            **({"snapgent": dict(prev_req["snapgent"])} if isinstance(prev_req.get("snapgent"), dict) else {}),
         }
         _write_task_unlocked(tid, task)
         pid = _spawn_detached_worker(tid, worker_token)
@@ -1905,6 +1965,7 @@ def _tool_task_cancel(args: dict[str, Any]) -> dict[str, Any]:
         task["worker_token"] = uuid.uuid4().hex  # 使旧 Worker 后续写回失效
         task["updated_at"] = _utc_now_iso()
         _write_task_unlocked(tid, task)
+        _maybe_finalize_orchestrator_swarm(task, "cancelled", f"orchestrator task {tid} cancelled via agx_task_cancel")
     return {"task_id": tid, "status": "cancelled", "signal_sent": killed}
 
 
@@ -2191,8 +2252,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "forward the task once; Gemini Web itself plans, summons Gemini Web workers via `swarm_coord` tools "
             "(add/post/read_board/wait/model/kill/cancel with Antigravity `/swarm` semantics), monitors the shared board, "
             "verifies worker output with workspace tools, and returns one concise report (swarm_id, files, checks). "
-            "Host only forwards, then runs final disk/runtime verification. In `host` orchestrator mode use the direct "
-            "`agx_swarm*` tools instead."
+            "The swarm is auto-finalized on terminal task status (completed/failed/cancelled). Host only forwards, then runs final "
+            "disk/runtime verification. In `host` orchestrator mode use the direct `agx_swarm*` tools instead."
         ),
         "inputSchema": {
             "type": "object",
@@ -2454,11 +2515,11 @@ def _handle_jsonrpc_message(msg: dict[str, Any], *, readonly: bool = False) -> d
                     "to `agx_snapgent_run` (workspace/code/command/MCP tasks) or `agx_relay_chat` (pure Q&A/text/analysis) until `relay_enabled=False` (`/gemini-web-off`). "
                     "Use the Host Direct Exception ONLY for truly trivial micro-actions (tiny typo/one-word tweak, simple status/ping), ordinary light casual conversation/chit-chat, relay-management commands, or when the user explicitly asks for the host; when in doubt, forward to Gemini Web. "
                     "2) Poll long tasks via `agx_task_status(task_id=..., wait_seconds=55)`. "
-                    "3) Run Orchestrator Verification & Triage on disk/runtime before reporting completion; fix minor localized issues on host or escalate complex bugs to `model='neon', effort='high'`. "
+                    "3) Run Orchestrator Verification & Triage on disk/runtime before reporting completion (for web/UI tasks include live desktop+mobile browser checks: zero console errors, no horizontal overflow, working interactions; for servers confirm fresh HTTP 200 after teardown); fix minor localized issues on host or escalate complex bugs to `model='neon', effort='high'`. "
                     "4) If `needs_approval` is returned, show exact details and get user consent before `agx_task_reply(user_confirmed=true)`. "
                     "5) Swarm mode — natural-language requests work with NO slash command or special command syntax. Whenever the user mentions swarm/parallel workers/orkestrator (e.g. 'pakai swarm di Gemini Web dengan orkestrator host', 'gunakan swarm, orkestrator Gemini Web', 'pakai swarm: <task>'), act immediately without asking them to run any command. Parse the requested orchestrator yourself and switch it via `agx_swarm_mode(session_key=..., mode='gemini_web'|'host')` (default `gemini_web`; also visible as `swarm_orchestrator` in `agx_mcp_model`; unspecified -> keep current mode). Workers always run on Gemini Web even if relay_enabled=false. "
                     "A) `host` (host/lokal/laptop/sini as orchestrator): host itself orchestrates directly — call `agx_swarm_mode(..., mode='host')` when switching, then `agx_swarm(action='add', session_key=..., name=..., brief=..., tasks=[...] or n=...)`, `agx_swarm_post`, `agx_swarm_read_board`, `agx_swarm_wait` to plan/summon/monitor, then verify final disk/runtime output. "
-                    "B) `gemini_web` (Gemini Web as orchestrator, or unspecified default): host is ONLY a thin forwarder — ensure `agx_swarm_mode(..., mode='gemini_web')`, call `agx_swarm_orchestrate(prompt=<task + minimal context>, session_key=..., cwd=..., wait_seconds=35)` and poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal; Gemini Web becomes orchestrator (plans, summons workers via `swarm_coord` add/post/read_board/wait/model/kill/cancel, monitors board, verifies worker output, returns report with swarm_id/files/checks); host then runs final disk/runtime verification."
+                    "B) `gemini_web` (Gemini Web as orchestrator, or unspecified default): host is ONLY a thin forwarder — ensure `agx_swarm_mode(..., mode='gemini_web')`, call `agx_swarm_orchestrate(prompt=<task + minimal context>, session_key=..., cwd=..., wait_seconds=35)` and poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal; Gemini Web becomes orchestrator (plans, summons workers via `swarm_coord` add/post/read_board/wait/model/kill/cancel, monitors board, verifies worker output, returns report with swarm_id/files/checks); the swarm is auto-finalized on terminal task status (completed/failed/cancelled), and host then runs final disk/runtime verification (live desktop+mobile browser checks for web UI, HTTP 200 on detached servers, restore test-mutated state)."
                 ),
             },
         }

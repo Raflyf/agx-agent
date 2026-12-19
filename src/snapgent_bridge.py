@@ -74,6 +74,69 @@ _VERIFY_TOOL_HINTS = (
     "make_request",
     "session_make_request",
 )
+_COMMAND_TOOL_NAMES = frozenset({
+    "run_command",
+    "run_shell",
+    "shell",
+    "exec",
+    "execute_command",
+    "run_terminal_cmd",
+})
+
+
+def _tools_expose_command_runner(tools: list[dict[str, Any]] | None) -> bool:
+    """Return True when an MCP server exposes arbitrary shell execution (e.g. snapgent `vscode`)."""
+    return any(
+        isinstance(t, dict)
+        and str(t.get("name") or "").strip().lower() in _COMMAND_TOOL_NAMES
+        for t in (tools or [])
+    )
+
+
+def _should_attach_kill_job(tools: list[dict[str, Any]] | None, *, platform: str | None = None) -> bool:
+    """Command-runner MCP servers must keep deliberately detached children (e.g. hosted servers) alive."""
+    plat = sys.platform if platform is None else platform
+    return plat == "win32" and not _tools_expose_command_runner(tools)
+
+
+def _command_hygiene_error(
+    tool_name: str,
+    args: dict[str, Any],
+    *,
+    platform: str | None = None,
+) -> str | None:
+    """Fail closed on Windows shell commands that cmd.exe /c would misparse into stray redirection files."""
+    plat = sys.platform if platform is None else platform
+    if plat != "win32" or str(tool_name or "").strip().lower() != "run_command":
+        return None
+    cmd = str(args.get("command") or "")
+    extra_raw = args.get("args")
+    extra = [str(x) for x in extra_raw] if isinstance(extra_raw, list) else []
+    combined = cmd + ((" " + " ".join(extra)) if extra else "")
+    if "\n" in combined or "\r" in combined:
+        return (
+            "Blocked unsafe Windows run_command: multiline commands are parsed by cmd.exe /c and can "
+            "create stray redirection files. Write the script to a temporary .py/.ps1 file with "
+            "write_file, run it by path, then delete the temp file."
+        )
+    low = " " + combined.lower() + " "
+    is_inline = bool(re.search(r"\s(?:-c|-e|-command|/c)\s", low)) and bool(
+        re.search(r"[\s\"'\\/](?:python[\d.]*|py|node|powershell|pwsh)(?:\.exe)?[\s\"']", low)
+    )
+    if not is_inline:
+        return None
+    # Only double quotes protect shell metacharacters from cmd.exe; single quotes are literal to cmd.exe.
+    unquoted = re.sub(r'"(?:[^"\\]|\\.)*"', "", combined)
+    scan = re.sub(r"[012]?>&[012]", "", unquoted)
+    scan = re.sub(r"[012]?>\s*nul\b", "", scan, flags=re.IGNORECASE)
+    if any(ch in scan for ch in "<>|&"):
+        return (
+            "Blocked unsafe Windows run_command: inline interpreter code (-c/-e/-Command) contains unquoted "
+            "shell metacharacters (<, >, |, &) that cmd.exe /c treats as redirection/pipes and can create "
+            "stray files. Write the code to a temporary .py/.ps1 file with write_file, run that file, then "
+            "delete it. Double-quote only simple arguments without metacharacters."
+        )
+    return None
 
 
 def _is_write_tool(tool_name: str) -> bool:
@@ -100,6 +163,17 @@ def _extract_modified_paths(t_args: dict[str, Any]) -> list[str]:
                 if val and val not in paths:
                     paths.append(val)
     return paths
+
+
+def _path_key(raw: str, cwd: str) -> str:
+    """Normalize a tool path for set-like comparisons (case-insensitive on Windows)."""
+    p = Path(str(raw or ""))
+    if not p.is_absolute():
+        p = Path(cwd) / p
+    try:
+        return os.path.normcase(str(p.resolve()))
+    except OSError:
+        return os.path.normcase(str(p))
 
 
 def _attach_win32_kill_on_close_job(proc: subprocess.Popen[Any]) -> int | None:
@@ -196,6 +270,7 @@ class McpStdioClient:
         self.cwd = cwd
         self._proc: subprocess.Popen[str] | None = None
         self._win_job: int | None = None
+        self._preserve_command_children = False
         self._q: queue.Queue[str | None] = queue.Queue()
         self._next_id = 1
         self._lock = threading.Lock()
@@ -220,7 +295,6 @@ class McpStdioClient:
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
         self._proc = subprocess.Popen([self.command, *self.args], **kwargs)
-        self._win_job = _attach_win32_kill_on_close_job(self._proc)
 
         def _reader() -> None:
             assert self._proc and self._proc.stdout
@@ -245,6 +319,11 @@ class McpStdioClient:
         self._notify("notifications/initialized", {})
         res = self._request("tools/list", {}, timeout=timeout)
         self.tools = list((res or {}).get("tools") or [])
+        # Do not put shell-command servers in a KILL_ON_JOB_CLOSE job: background servers started by
+        # run_command would inherit the job and die when the tool bridge closes at task handover.
+        self._preserve_command_children = _tools_expose_command_runner(self.tools)
+        if self._proc and _should_attach_kill_job(self.tools):
+            self._win_job = _attach_win32_kill_on_close_job(self._proc)
 
     def _notify(self, method: str, params: dict[str, Any]) -> None:
         if not self._proc or not self._proc.stdin:
@@ -308,38 +387,45 @@ class McpStdioClient:
         return (not is_err), "\n".join(parts)
 
     def close(self) -> None:
-        if not self._proc:
+        proc = self._proc
+        if not proc:
             return
+        self._proc = None
+        preserve = self._preserve_command_children
+        self._preserve_command_children = False
         try:
-            if self._proc.stdin:
-                self._proc.stdin.close()
+            if proc.stdin:
+                proc.stdin.close()
         except OSError:
             pass
         try:
-            if self._proc.poll() is None:
-                self._proc.terminate()
-                self._proc.wait(timeout=2.0)
-        except Exception:
-            try:
-                self._proc.kill()
-            except Exception:
-                pass
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2.0)
+                except Exception:  # noqa: BLE001
+                    try:
+                        proc.kill()
+                    except Exception:  # noqa: BLE001
+                        pass
+        except Exception:  # noqa: BLE001
+            pass
         if self._win_job is not None:
             _close_win32_job(self._win_job)
             self._win_job = None
-        elif sys.platform == "win32" and getattr(self._proc, "pid", None):
+        elif sys.platform == "win32" and not preserve and getattr(proc, "pid", None):
+            # Kill the wrapper tree only for non-command servers; command runners may own detached services.
             try:
                 subprocess.run(
-                    ["taskkill", "/PID", str(self._proc.pid), "/T", "/F"],
+                    ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
                     timeout=5,
                     check=False,
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001
                 pass
-        self._proc = None
 
 
 class McpHttpClient:
@@ -806,6 +892,11 @@ def _format_tool_catalog(clients: dict[str, McpStdioClient]) -> tuple[str, dict[
             req = set(schema.get("required") or [])
             sig = ", ".join(f"{k}*" if k in req else k for k in props)
             desc = str(t.get("description") or "").replace("\n", " ")[:120]
+            if tname == "run_command":
+                desc += (
+                    " Windows note: executes via cmd.exe /c; keep commands single-line and never put unquoted "
+                    "shell metacharacters (< > | &) in inline -c/-e code — write a temp .py/.ps1 with write_file, run it, then delete it."
+                )
             detail_lines.append(f"- `{fq}({sig})`: {desc}")
         schemas_by_server[srv_name] = "\n".join(detail_lines)
         lines.append(f"- **{srv_name}** ({len(cli.tools)}): " + ", ".join(short_names))
@@ -904,8 +995,16 @@ def _build_initial_prompt(
         "```\n"
         "Use `{\"command\": \"list_commands\", \"params\": {\"server\": \"<name>\"}}` for exact parameter schemas when needed. "
         "Do NOT dump full file contents in prose—edit/write/verify via tools, then return a concise verified summary.\n"
-        "Verification contract before finishing: after your final edit/write, run objective checks via tools "
-        "(compile/syntax check, tests, HTTP/DOM check, or read-back) and report exact modified file paths, commands run, and observed pass/fail output.\n\n"
+        "Shell contract: Windows `run_command` executes via `cmd.exe /c` (not PowerShell/bash). Keep commands single-line; "
+        "for multiline/complex logic write a temporary `.py`/`.ps1` with `write_file`, run it by path, then delete it. "
+        "Never put unquoted `< > | &` inside inline `python -c` / `node -e` code — cmd.exe redirects them and leaves stray files.\n"
+        "Verification contract before finishing: after your final edit/write, run objective checks via tools and report exact "
+        "modified/deleted file paths, commands run, and observed pass/fail output. Web/UI tasks require a live browser check at "
+        "desktop (e.g. 1440x900) and mobile (390x844 plus 360x800/320x700): zero console/page errors, "
+        "`document.documentElement.scrollWidth <= window.innerWidth`, no overflowing elements, and core interactions. "
+        "For long-running servers, start detached (e.g. PowerShell Start-Process), re-check HTTP 200 after startup, and report "
+        "URL/port/PID; clean up temporary artifacts and restore any state/data mutated by tests. Every FAIL in checks or "
+        "run_command must be root-caused and either fixed/re-run green or explicitly listed with cause.\n\n"
         f"Connected MCP servers:\n{tool_catalog}\n\n"
         + (f"Workspace notes:\n{global_ctx}\n\n" if global_ctx else "")
         + f"Task:\n{user_prompt}"
@@ -932,8 +1031,16 @@ def _build_resumed_prompt(
         "```\n"
         "Use `{\"command\": \"list_commands\", \"params\": {\"server\": \"<name>\"}}` for exact parameter schemas when needed. "
         "Do NOT dump full file contents in prose—edit/write/verify via tools, then return a concise verified summary.\n"
-        "Verification contract before finishing: after your final edit/write, run objective checks via tools "
-        "(compile/syntax check, tests, HTTP/DOM check, or read-back) and report exact modified file paths, commands run, and observed pass/fail output.\n\n"
+        "Shell contract: Windows `run_command` executes via `cmd.exe /c` (not PowerShell/bash). Keep commands single-line; "
+        "for multiline/complex logic write a temporary `.py`/`.ps1` with `write_file`, run it by path, then delete it. "
+        "Never put unquoted `< > | &` inside inline `python -c` / `node -e` code — cmd.exe redirects them and leaves stray files.\n"
+        "Verification contract before finishing: after your final edit/write, run objective checks via tools and report exact "
+        "modified/deleted file paths, commands run, and observed pass/fail output. Web/UI tasks require a live browser check at "
+        "desktop (e.g. 1440x900) and mobile (390x844 plus 360x800/320x700): zero console/page errors, "
+        "`document.documentElement.scrollWidth <= window.innerWidth`, no overflowing elements, and core interactions. "
+        "For long-running servers, start detached (e.g. PowerShell Start-Process), re-check HTTP 200 after startup, and report "
+        "URL/port/PID; clean up temporary artifacts and restore any state/data mutated by tests. Every FAIL in checks or "
+        "run_command must be root-caused and either fixed/re-run green or explicitly listed with cause.\n\n"
         f"Connected MCP servers:\n{tool_catalog}\n\n"
         + (f"Workspace notes:\n{global_ctx}\n\n" if global_ctx else "")
         + f"Task:\n{user_prompt}"
@@ -1030,6 +1137,8 @@ def run_snapgent_loop(
         routing_notices: list[str] = []
         total_tool_calls = 0
         modified_files: list[str] = []
+        deleted_files: list[str] = []
+        tool_failures: list[dict[str, Any]] = []
         verification_checks: list[str] = []
         verified_after_write = False
         verification_reminded = False
@@ -1055,8 +1164,11 @@ def run_snapgent_loop(
                     "steps": step - 1,
                     "tool_calls": total_tool_calls,
                     "modified_files": modified_files,
+                    "deleted_files": deleted_files,
+                    "tool_failures": tool_failures,
                     "verified_after_write": verified_after_write,
                     "verification_checks": verification_checks,
+                    "interactive_prompts": [],
                     "text": final_text,
                     "errors": ["Cancelled"],
                 }
@@ -1114,10 +1226,38 @@ def run_snapgent_loop(
                     "steps": step,
                     "tool_calls": total_tool_calls,
                     "modified_files": modified_files,
+                    "deleted_files": deleted_files,
+                    "tool_failures": tool_failures,
                     "verified_after_write": verified_after_write,
                     "verification_checks": verification_checks,
+                    "interactive_prompts": [],
                     "text": raw_text,
                     "errors": errs or ["Gemini turn failed"],
+                }
+
+            prompts = [
+                dict(p) for p in (summary.get("interactive_prompts") or []) if isinstance(p, dict)
+            ]
+            if prompts:
+                return {
+                    "ok": True,
+                    "cancelled": False,
+                    "conversation_id": cur_conv,
+                    "parent_request_id": cur_req,
+                    "parent_response_id": cur_resp,
+                    "account_name": cur_acct,
+                    "model_actual": model_actual,
+                    "routing_notices": list(routing_notices),
+                    "steps": step,
+                    "tool_calls": total_tool_calls,
+                    "modified_files": modified_files,
+                    "deleted_files": deleted_files,
+                    "tool_failures": tool_failures,
+                    "verified_after_write": verified_after_write,
+                    "verification_checks": verification_checks,
+                    "interactive_prompts": prompts,
+                    "text": raw_text,
+                    "errors": [],
                 }
 
             calls, parse_errors = _parse_tool_calls(raw_text)
@@ -1125,11 +1265,16 @@ def run_snapgent_loop(
                 if modified_files and not verified_after_write and not verification_reminded and step < max(1, int(max_steps)):
                     verification_reminded = True
                     mod_list = ", ".join(modified_files[:10])
+                    fail_note = (
+                        f" Also root-cause and resolve or explicitly report these failed tool calls: {tool_failures[-5:]}."
+                        if tool_failures
+                        else ""
+                    )
                     next_prompt = (
                         f"You modified files ({mod_list}), but no passing verification check ran after the last edit.\n"
                         "Run objective verification now via fenced ```json `command` blocks "
-                        "(syntax/compile check, tests, HTTP/browser check, or read-back of modified files), "
-                        "then reply with the exact observed command outputs and verified status."
+                        "(syntax/compile check, tests, HTTP check, or live browser desktop+mobile viewport checks), "
+                        "then reply with the exact observed command outputs and verified status." + fail_note
                     )
                     continue
                 return {
@@ -1144,8 +1289,11 @@ def run_snapgent_loop(
                     "steps": step,
                     "tool_calls": total_tool_calls,
                     "modified_files": modified_files,
+                    "deleted_files": deleted_files,
+                    "tool_failures": tool_failures,
                     "verified_after_write": verified_after_write,
                     "verification_checks": verification_checks,
+                    "interactive_prompts": [],
                     "history": history_log,
                     "text": raw_text,
                     "errors": [],
@@ -1167,13 +1315,18 @@ def run_snapgent_loop(
                         ok_call, out_txt = True, "\n\n".join(f"### {k}\n{v}" for k, v in schemas_by_server.items())
                     else:
                         ok_call, out_txt = False, f"Unknown server '{srv_req}'. Available: {', '.join(schemas_by_server)}"
+                    if not ok_call:
+                        tool_failures.append({"step": step, "tool": t_key, "error": out_txt[:240]})
                     status_tag = "OK" if ok_call else "ERROR"
                     result_blocks.append(f"Result of `{t_key}` ({status_tag}):\n```text\n{out_txt[:12000]}\n```")
                     history_log.append({"step": step, "tool": t_key, "ok": ok_call})
                     continue
 
                 if t_key not in tool_lookup:
-                    result_blocks.append(f"Result of `{t_key}` (ERROR):\n```text\nUnknown tool `{t_key}`. Call list_commands to inspect valid names.\n```")
+                    err_txt = f"Unknown tool `{t_key}`. Call list_commands to inspect valid names."
+                    tool_failures.append({"step": step, "tool": t_key, "error": err_txt})
+                    result_blocks.append(f"Result of `{t_key}` (ERROR):\n```text\n{err_txt}\n```")
+                    history_log.append({"step": step, "tool": t_key, "ok": False})
                     continue
 
                 srv_name, real_tool = tool_lookup[t_key]
@@ -1186,39 +1339,54 @@ def run_snapgent_loop(
                         pass
 
                 call_timeout = 45.0 if srv_name == "scrapling" else 90.0
-                try:
-                    ok_call, out_txt = clients[srv_name].call_tool(real_tool, t_args, timeout=call_timeout)
-                except TimeoutError as exc:
-                    ok_call, out_txt = False, f"Tool execution error (server restarted after {call_timeout:.0f}s timeout): {exc}"
+                hygiene_err = _command_hygiene_error(real_tool, t_args)
+                if hygiene_err:
+                    ok_call, out_txt = False, hygiene_err
+                else:
                     try:
-                        clients[srv_name].close()
-                        spec = server_specs[srv_name]
-                        restarted: McpStdioClient | McpHttpClient = (
-                            McpStdioClient(
-                                srv_name,
-                                str(spec.get("command") or ""),
-                                list(spec.get("args") or []),
-                                dict(spec.get("env") or {}),
-                                cwd=eff_cwd,
+                        ok_call, out_txt = clients[srv_name].call_tool(real_tool, t_args, timeout=call_timeout)
+                    except TimeoutError as exc:
+                        ok_call, out_txt = False, f"Tool execution error (server restarted after {call_timeout:.0f}s timeout): {exc}"
+                        try:
+                            clients[srv_name].close()
+                            spec = server_specs[srv_name]
+                            restarted: McpStdioClient | McpHttpClient = (
+                                McpStdioClient(
+                                    srv_name,
+                                    str(spec.get("command") or ""),
+                                    list(spec.get("args") or []),
+                                    dict(spec.get("env") or {}),
+                                    cwd=eff_cwd,
+                                )
+                                if spec.get("command")
+                                else McpHttpClient(
+                                    srv_name,
+                                    str(spec.get("serverUrl") or ""),
+                                    dict(spec.get("headers") or {}),
+                                )
                             )
-                            if spec.get("command")
-                            else McpHttpClient(
-                                srv_name,
-                                str(spec.get("serverUrl") or ""),
-                                dict(spec.get("headers") or {}),
-                            )
-                        )
-                        restarted.start(timeout=15.0)
-                        clients[srv_name] = restarted
-                    except Exception:  # noqa: BLE001
-                        pass
-                except Exception as exc:  # noqa: BLE001
-                    ok_call, out_txt = False, f"Tool execution error: {exc}"
+                            restarted.start(timeout=15.0)
+                            clients[srv_name] = restarted
+                        except Exception:  # noqa: BLE001
+                            pass
+                    except Exception as exc:  # noqa: BLE001
+                        ok_call, out_txt = False, f"Tool execution error: {exc}"
 
-                if ok_call and _is_write_tool(real_tool):
+                if not ok_call:
+                    compact = " | ".join(ln.strip() for ln in out_txt.splitlines() if ln.strip())
+                    tool_failures.append({"step": step, "tool": t_key, "error": (compact or out_txt.strip())[:240]})
+
+                if ok_call and real_tool == "delete_file":
                     verified_after_write = False
                     for p_arg in _extract_modified_paths(t_args):
-                        if p_arg not in modified_files:
+                        if p_arg not in deleted_files:
+                            deleted_files.append(p_arg)
+                        key = _path_key(p_arg, eff_cwd)
+                        modified_files = [m for m in modified_files if _path_key(m, eff_cwd) != key]
+                elif ok_call and _is_write_tool(real_tool):
+                    verified_after_write = False
+                    for p_arg in _extract_modified_paths(t_args):
+                        if p_arg not in modified_files and p_arg not in deleted_files:
                             modified_files.append(p_arg)
                 elif _is_verify_tool(real_tool):
                     verification_checks.append(f"{t_key}:{'OK' if ok_call else 'FAIL'}")
@@ -1231,6 +1399,7 @@ def run_snapgent_loop(
                 history_log.append({"step": step, "tool": t_key, "ok": ok_call})
 
             for pe in parse_errors:
+                tool_failures.append({"step": step, "tool": "parse", "error": pe[:240]})
                 result_blocks.append(
                     f"Command parse error: {pe} Re-emit cleanly as a fenced ```json object `{{\"command\": \"...\", \"params\": {{...}}}}` (at most 1 large file per turn)."
                 )
@@ -1252,8 +1421,11 @@ def run_snapgent_loop(
             "steps": max_steps,
             "tool_calls": total_tool_calls,
             "modified_files": modified_files,
+            "deleted_files": deleted_files,
+            "tool_failures": tool_failures,
             "verified_after_write": verified_after_write,
             "verification_checks": verification_checks,
+            "interactive_prompts": [],
             "history": history_log,
             "text": final_text + f"\n\n[agx-snapgent: reached max_steps={max_steps}]",
             "errors": [],

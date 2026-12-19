@@ -51,6 +51,7 @@ DEFAULT_MAX_STEPS = 15
 WORKER_POLL_SECONDS = 0.15
 WAIT_POLL_SECONDS = 0.2
 MAX_WAIT_SECONDS = 55.0
+TERMINAL_SWARM_STATUSES = ("completed", "failed", "cancelled")
 
 _SWARM_LOCKS_GUARD = threading.Lock()
 _SWARM_LOCKS: dict[str, threading.RLock] = {}
@@ -353,6 +354,9 @@ def _public_member_view(member: dict[str, Any], text_budget: int) -> dict[str, A
         "steps": int(member.get("steps") or 0),
         "tool_calls": int(member.get("tool_calls") or 0),
         "modified_files": list(member.get("modified_files") or []),
+        "deleted_files": list(member.get("deleted_files") or []),
+        "tool_failures": list(member.get("tool_failures") or [])[-6:],
+        "interactive_prompts": list(member.get("interactive_prompts") or []),
         "verified_after_write": bool(member.get("verified_after_write", False)),
         "verification_checks": list(member.get("verification_checks") or []),
         "errors": list(member.get("errors") or [])[-6:],
@@ -376,7 +380,7 @@ def public_swarm_view(
     budget_total = max(500, min(int(max_text_chars or MAX_TEXT_CHARS), 60000))
     per_agent = max(300, min(4000, budget_total // max(1, len(members))))
     worker = swarm.get("worker") or {}
-    return {
+    view: dict[str, Any] = {
         "swarm_id": swarm.get("swarm_id") or "",
         "session_key": swarm.get("session_key") or "",
         "title": swarm.get("title") or "",
@@ -391,6 +395,11 @@ def public_swarm_view(
         "routing_notices": list(swarm.get("routing_notices") or []),
         "members": [_public_member_view(m, per_agent) for m in members],
     }
+    if swarm.get("finished_at"):
+        view["finished_at"] = swarm.get("finished_at") or ""
+    if swarm.get("finish_reason"):
+        view["finish_reason"] = swarm.get("finish_reason") or ""
+    return view
 
 
 def _latest_swarm_id_for_session(session_key: str) -> str:
@@ -404,7 +413,7 @@ def _latest_swarm_id_for_session(session_key: str) -> str:
         doc = _read_swarm_file(sid)
         if not doc or str(doc.get("session_key") or "") != session_key:
             continue
-        if str(doc.get("status") or "active") == "cancelled":
+        if str(doc.get("status") or "active") in TERMINAL_SWARM_STATUSES:
             continue
         sort_key = f"{doc.get('created_at') or ''}|{doc.get('updated_at') or ''}"
         if sort_key >= best_key:
@@ -875,8 +884,8 @@ def swarm_action(args: dict[str, Any], *, state: dict[str, Any] | None = None) -
             swarm = _read_swarm_file(sid)
             if swarm is None:
                 raise ValueError(f"Swarm not found: {sid}")
-            if str(swarm.get("status") or "") == "cancelled":
-                raise ValueError("Swarm is cancelled.")
+            if str(swarm.get("status") or "active") in TERMINAL_SWARM_STATUSES:
+                raise ValueError(f"Swarm {sid} is {swarm.get('status')} (finalized); title cannot change.")
             swarm["title"] = title[:160]
             _write_swarm_unlocked(swarm)
             return public_swarm_view(swarm, max_text_chars=MAX_TEXT_CHARS)
@@ -894,8 +903,8 @@ def swarm_action(args: dict[str, Any], *, state: dict[str, Any] | None = None) -
             swarm = _read_swarm_file(sid)
             if swarm is None:
                 raise ValueError(f"Swarm not found: {sid}")
-            if str(swarm.get("status") or "") == "cancelled":
-                raise ValueError("Swarm is cancelled.")
+            if str(swarm.get("status") or "active") in TERMINAL_SWARM_STATUSES:
+                raise ValueError(f"Swarm {sid} is {swarm.get('status')} (finalized); model/effort cannot change.")
             notices: list[str] = []
             if target_name and target_name != "coordinator":
                 member = (swarm.get("members") or {}).get(target_name)
@@ -946,8 +955,8 @@ def swarm_action(args: dict[str, Any], *, state: dict[str, Any] | None = None) -
             swarm = _read_swarm_file(sid)
             if swarm is None:
                 raise ValueError(f"Swarm not found: {sid}")
-            if str(swarm.get("status") or "") == "cancelled":
-                raise ValueError("Swarm is cancelled.")
+            if str(swarm.get("status") or "active") in TERMINAL_SWARM_STATUSES:
+                raise ValueError(f"Swarm {sid} is {swarm.get('status')} (finalized); cannot kill workers.")
             member = (swarm.get("members") or {}).get(name)
             if not isinstance(member, dict):
                 raise ValueError(f"Worker not found: {name}")
@@ -969,6 +978,13 @@ def swarm_action(args: dict[str, Any], *, state: dict[str, Any] | None = None) -
         swarm = _read_swarm_file(sid)
         if swarm is None:
             raise ValueError(f"Swarm not found: {sid}")
+        current_status = str(swarm.get("status") or "active")
+        if current_status == "cancelled":
+            view = public_swarm_view(swarm, max_text_chars=MAX_TEXT_CHARS)
+            view["signal_sent"] = False
+            return view
+        if current_status in TERMINAL_SWARM_STATUSES:
+            raise ValueError(f"Swarm {sid} is already {current_status}; cannot cancel a finalized swarm.")
         worker = swarm.get("worker") or {}
         old_pid = int(worker.get("pid") or 0)
         swarm["status"] = "cancelled"
@@ -1130,10 +1146,10 @@ def wait_for_board(args: dict[str, Any]) -> dict[str, Any]:
                     **result,
                     "members": members,
                 }
-            if status == "cancelled":
+            if status in TERMINAL_SWARM_STATUSES:
                 return {
                     "swarm_id": sid,
-                    "status": "cancelled",
+                    "status": "cancelled" if status == "cancelled" else status,
                     "swarm_status": status,
                     "board_head": head,
                     "messages": [],
@@ -1157,7 +1173,7 @@ def wait_for_board(args: dict[str, Any]) -> dict[str, Any]:
                     continue
                 return {
                     "swarm_id": sid,
-                    "status": "cancelled" if status == "cancelled" else "timeout",
+                    "status": status if status in TERMINAL_SWARM_STATUSES else "timeout",
                     "swarm_status": status,
                     "board_head": head,
                     "messages": [],
@@ -1254,7 +1270,7 @@ def _agent_post_message(swarm_id: str, agent_name: str, text: str) -> tuple[bool
         if swarm is None:
             return False, "Swarm not found."
         if str(swarm.get("status") or "") != "active":
-            return False, "Swarm is cancelled."
+            return False, f"Swarm is not active (status={swarm.get('status') or 'active'})."
         member = (swarm.get("members") or {}).get(agent_name)
         if not isinstance(member, dict):
             return False, f"Unknown worker: {agent_name}"
@@ -1283,7 +1299,7 @@ def _agent_read_board(
         if not isinstance(member, dict):
             return False, f"Unknown worker: {agent_name}"
         if str(swarm.get("status") or "") != "active":
-            return False, "Swarm is cancelled."
+            return False, f"Swarm is not active (status={swarm.get('status') or 'active'})."
         head = int(swarm.get("board_head") or 0)
         cursor = int(member.get("last_read_seq") or 0) if since is None else max(0, int(since))
         board = list(swarm.get("board") or [])
@@ -1328,8 +1344,58 @@ def _agent_list_agents(swarm_id: str, agent_name: str) -> tuple[bool, str]:
 
 
 def latest_swarm_id_for_session(session_key: str) -> str:
-    """Return the most recent non-cancelled swarm id for a session key ('' when none)."""
+    """Return the most recent active swarm id for a session key ('' when none)."""
     return _latest_swarm_id_for_session(_normalize_session_key(session_key))
+
+
+def finalize_swarm_for_session(
+    session_key: str,
+    *,
+    status: str = "completed",
+    reason: str = "",
+) -> dict[str, Any] | None:
+    """Auto-finalize the active swarm for a session when its orchestration task reaches a terminal state."""
+    sk = _normalize_session_key(session_key)
+    term = str(status or "completed").strip().lower()
+    if term not in TERMINAL_SWARM_STATUSES:
+        term = "completed"
+    sid = _latest_swarm_id_for_session(sk)
+    if not sid:
+        return None
+    old_pid = 0
+    with _swarm_flock(sid):
+        swarm = _read_swarm_file(sid)
+        if swarm is None or str(swarm.get("status") or "") != "active":
+            return None
+        if str(swarm.get("session_key") or "") != sk:
+            return None
+        old_pid = int((swarm.get("worker") or {}).get("pid") or 0)
+        now = _utc_now_iso()
+        swarm["status"] = term
+        swarm["finished_at"] = now
+        swarm["finish_reason"] = str(reason or f"orchestrator task {term}")[:240]
+        swarm["updated_at"] = now
+        swarm["queue"] = []
+        swarm["worker"] = {"token": "", "pid": 0, "create_time": 0, "started_at": ""}
+        note = f"Swarm auto-finalized ({term})."
+        for member in (swarm.get("members") or {}).values():
+            if str(member.get("status") or "") == "killed":
+                continue
+            if term == "cancelled":
+                member["status"] = "killed"
+                member["killed_at"] = now
+            else:
+                member["status"] = "stopped"
+                errs = list(member.get("errors") or [])
+                if note not in errs and term == "failed":
+                    errs.append(note)
+                    member["errors"] = errs[-8:]
+            member["updated_at"] = now
+        _write_swarm_unlocked(swarm)
+        view = public_swarm_view(swarm, max_text_chars=MAX_TEXT_CHARS)
+    view["finalized"] = True
+    view["worker_signal_sent"] = _terminate_worker_pid(old_pid)
+    return view
 
 
 def build_orchestrator_prompt(
@@ -1374,8 +1440,29 @@ def build_orchestrator_prompt(
         "Wait until every worker is `waiting`/`stopped`/`killed` and all expected `[done]` reports arrived before concluding.\n"
         "5. Verify worker output yourself with your own workspace/MCP tools (read/grep, git diff/status, compile/syntax, tests or HTTP checks). "
         "If verification fails, post targeted `@worker` follow-ups and wait again, or fix small gaps yourself and re-verify.\n"
+        "- **Windows command hygiene:** `vscode__run_command` runs through `cmd.exe /c` (not PowerShell/bash). Keep commands single-line; "
+        "for complex checks write a temporary `.py`/`.ps1` with `write_file`, run it by path, then delete it. Never put unquoted "
+        "`< > | &` in inline `python -c` / `node -e` code — cmd.exe treats them as redirection/pipes and leaves stray files. "
+        "Prefer simple commands or script files, and confirm workspace file list is clean before finishing.\n"
+        "- **Live UI verification:** for web/UI tasks, after the final edit verify in a real headless browser at desktop "
+        "(e.g. 1440x900) and mobile (390x844 plus 360x800 and 320x700): zero console/page errors, "
+        "`document.documentElement.scrollWidth <= window.innerWidth`, no overflowing elements beyond the viewport, and real "
+        "interactions (forms, dialogs, theme toggle, navigation). Capture screenshots/DOM metrics at each viewport; never claim "
+        "responsive success from static CSS alone. For backend/API tasks, run syntax checks, HTTP status checks, CRUD round-trips, "
+        "and malformed-input 400/404 checks.\n"
+        "- **Long-running servers:** start services detached (e.g. PowerShell `Start-Process`) so they survive tool-session "
+        "teardown, then verify with a fresh HTTP request returning HTTP 200. Report URL, port, PID/launch evidence. Never claim a server "
+        "is live based only on spawn success; re-check HTTP at the end.\n"
+        "- **State & artifact cleanup:** restore any app state/data files mutated during testing to their baseline seed values, "
+        "delete temporary scripts/screenshots/redirection artifacts, and confirm the final file list. Leave only requested "
+        "deliverables (plus intentional runtime data) in the workspace.\n"
+        "- **Failure RCA:** every `FAIL` in `checks`/`run_command` must be root-caused and either fixed/re-run green or explicitly "
+        "listed with cause in the final report; never omit failed checks.\n"
         "6. End with one concise orchestrator report: swarm_id (from add result), worker names+final statuses, key findings, "
-        "exact modified files, checks actually run with observed pass/fail, and any unresolved issues. Mention any worker errors/blocked limits.\n\n"
+        "exact modified/deleted files, checks actually run with observed pass/fail, failure RCA, cleanup confirmation, and any "
+        "unresolved issues. Mention any worker errors/blocked limits. The swarm is auto-finalized when this task reaches a "
+        "terminal status (completed/failed/cancelled), so do not leave active workers behind; call `swarm_coord__cancel()` if you "
+        "abort early.\n\n"
         f"User task:\n{task}"
     )
 
@@ -1745,7 +1832,22 @@ def _apply_round_result_unlocked(
     for p in res.get("modified_files") or []:
         if str(p) not in mods:
             mods.append(str(p))
+    deleted = list(member.get("deleted_files") or [])
+    for p in res.get("deleted_files") or []:
+        sp = str(p)
+        if sp:
+            if sp not in deleted:
+                deleted.append(sp)
+            mods = [m for m in mods if m != sp]
     member["modified_files"] = mods
+    member["deleted_files"] = deleted
+    failures = list(member.get("tool_failures") or [])
+    for f in res.get("tool_failures") or []:
+        if isinstance(f, dict) and f not in failures:
+            failures.append(dict(f))
+    member["tool_failures"] = failures[-12:]
+    prompts = [dict(p) for p in (res.get("interactive_prompts") or []) if isinstance(p, dict)]
+    member["interactive_prompts"] = prompts
     member["verified_after_write"] = bool(res.get("verified_after_write", False))
     checks = list(member.get("verification_checks") or [])
     for c in res.get("verification_checks") or []:
@@ -1762,6 +1864,14 @@ def _apply_round_result_unlocked(
         if errs:
             member["errors"] = (list(member.get("errors") or []) + errs)[-8:]
     member["live_statuses"] = []
+    if was_ok and prompts:
+        member["status"] = "stopped"
+        warning = f"Worker paused with {len(prompts)} interactive prompt(s); inspect interactive_prompts."
+        errs = list(member.get("errors") or [])
+        if warning not in errs:
+            errs.append(warning)
+        member["errors"] = errs[-8:]
+        return
     if not was_ok:
         return
     if _has_unread_directive(swarm, member):

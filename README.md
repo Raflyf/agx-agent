@@ -90,9 +90,12 @@ Generate account-tailored `/gemini-web*` slash commands, lightweight `flash_lite
 agx mcp-agent install
 ```
 
-- `/gemini-web`: Interactive model picker (`4 Carbon`, `4 Neon`, `Helium`, `4 Hydrogen`, `Auto`, `Off`).
+- `/gemini-web`: Interactive model picker (`4 Carbon`, `4 Neon`, `Helium`, `4 Hydrogen`, `Auto`, `Off`), followed by a manual effort picker (`auto`, `low`, `medium`, `high`, `extra-high`).
+- `/gemini-web-effort`: Manual thinking effort picker (`auto` / `low` / `medium` / `high` / `extra-high`; aliases `max`, `xhigh`, `deep-think` remain accepted).
 - `/gemini-web-neon <task>` / `/gemini-web-helium <task>` / `/gemini-web-hydrogen <task>`: Enables smart sticky Gemini Web relay (`Smart Complexity Routing`): trivial/localized edits &amp; everyday quick Q&amp;A run directly on the host for instant response, while analysis, audits, architecture, refactoring, multi-file builds, and complex debugging route to `agx_snapgent_run` / `agx_relay_chat` with post-write verification &amp; Host Orchestrator Triage until `/gemini-web-off`.
 - `/gemini-web-off`: Disable relay forwarding and return directly to the host model.
+- **Visible downgrade notices:** when a requested model is unavailable on the current account, CLI/TUI/MCP results report both the requested and substituted model; the local gateway exposes the same notice via `X-Agx-Routing-Notices`.
+- **Automatic model catalog refresh:** cached `available_models` are refreshed on a TTL (default `1800s`, override with `AGX_MODEL_REFRESH_TTL_SEC`); when model names/IDs change, already-installed `/gemini-web*` menus are regenerated automatically without rerunning `agx mcp-agent install`.
 - **Auto-start / auto-stop gateway:** When any harness starts `agx mcp-serve`, the local Tri-Protocol Gateway starts automatically via PID leases and exits automatically once all connected harnesses close or are terminated.
 
 > **Windows Note for Antigravity:** If Antigravity's Windows sandbox denies non-elevated MCP writes to `%USERPROFILE%\.config\agx\.session_state.lock`, run Antigravity as Administrator or run `agx` commands directly from PowerShell.

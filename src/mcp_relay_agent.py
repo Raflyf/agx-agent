@@ -30,7 +30,7 @@ import i18n
 import model_bridge as mb
 
 PLUGIN_NAME = "agx-relay"
-PLUGIN_VERSION = "1.2.0"
+PLUGIN_VERSION = "1.3.0"
 
 _PLUGIN_LOGO_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
   <defs>
@@ -434,6 +434,22 @@ def _build_claude_agent_md(name: str, desc: str, pinned_model: str, pinned_effor
     )
 
 
+RELAY_EFFORT_CHOICES: tuple[tuple[str, str], ...] = (
+    ("auto", "Auto"),
+    ("low", "Low"),
+    ("medium", "Medium"),
+    ("high", "High"),
+    ("extra-high", "Extra High"),
+)
+
+
+def _effort_menu_lines() -> str:
+    return "\n".join(
+        f'      - `"{label}"` -> `effort="{val}"`'
+        for val, label in RELAY_EFFORT_CHOICES
+    )
+
+
 def _build_picker_skill_md(presets: list[dict[str, str]]) -> str:
     options_lines = []
     for idx, p in enumerate(presets):
@@ -446,10 +462,12 @@ def _build_picker_skill_md(presets: list[dict[str, str]]) -> str:
     options_lines.append(f'   - `"{off_opt}"` -> `relay_enabled=False`')
     joined_opts = "\n".join(options_lines)
     picker_desc = _sanitize_single_line(
-        i18n.tr("Gemini Web 模型选择器（Subagent 省配额转发）— 弹出单选菜单直选当前账号网页版 Gemini 模型，或在会话中途无损热切模型、绑定历史对话与关闭转发。")
+        i18n.tr("Gemini Web 模型与思考强度选择器（Subagent 省配额转发）— 弹出单选菜单直选当前账号网页版 Gemini 模型与 effort，或在会话中途无损热切模型、绑定历史对话与关闭转发。")
     )
     picker_q = i18n.tr("选择当前对话要使用的 Gemini 网页版模型（经轻量 flash_lite Subagent 转发，不耗主模型轮询配额）：")
+    effort_q = i18n.tr("选择思考强度 / effort：")
     sub_role = i18n.tr("Gemini Web 转发子代理")
+    effort_lines = _effort_menu_lines()
 
     return f"""---
 name: gemini-web
@@ -457,21 +475,48 @@ description: >-
   {picker_desc}
 ---
 
-# `/gemini-web` — Interactive Model Picker & Lightweight Subagent Relay
+# `/gemini-web` — Interactive Model & Effort Picker & Lightweight Subagent Relay
 
 Always determine `host_session_key` from `[Gemini Web Selector Context]` or `<user_information>` `Conversation ID` (fallback: `<workspace>-main`).
 
 1. **Zero-Argument Dropdown Invocation (`/gemini-web`)**:
    - Immediately present a clean single-select model menu to the user via `ask_question` (`is_multi_select=False`, question: `"{picker_q}"`):
 {joined_opts}
-   - After the user picks an option, call `agx_mcp_model(session_key=<host_session_key>, ...)` (from MCP server `agx-relay_gemini` or `agx`) to persist the choice, and confirm in one short line (including active model, effort, and bound `c_xxx` session if any).
+   - If the user chose a model option (not Auto/Off), immediately ask a second single-select `ask_question` (`is_multi_select=False`, question: `"{effort_q}"`) with these effort choices:
+{effort_lines}
+   - After effort selection, call `agx_mcp_model(session_key=<host_session_key>, model=<chosen_model>, effort=<chosen_effort>, relay_enabled=True)` (from MCP server `agx-relay_gemini` or `agx`) to persist the choice.
+   - If the tool response contains non-empty `routing_notices`, tell the user first that the requested model is not available on this account and which available model it was auto-switched to, then confirm the active model/effort in one short line (including bound `c_xxx` session if any).
 
 2. **Direct Argument Invocation (`/gemini-web <model> [effort]` | `/gemini-web off` | `/gemini-web reset` | `/gemini-web bind <c_xxx|url>`)**:
    - `off`: call `agx_mcp_model(session_key=<host_session_key>, relay_enabled=False)` and confirm return to host model.
    - `reset`: call `agx_mcp_model(session_key=<host_session_key>, reset_context=True)` to start a fresh remote `c_xxx` session.
    - `bind <target>`: call `agx_mcp_model(session_key=<host_session_key>, relay_enabled=True, bind_conversation=<target>)`.
-   - `<model> [effort]`: call `agx_mcp_model(session_key=<host_session_key>, relay_enabled=True, model=<model>, effort=<effort>)`.
+   - `<model> [effort]`: call `agx_mcp_model(session_key=<host_session_key>, relay_enabled=True, model=<model>, effort=<effort>)`. Effort accepts `auto`, `low`, `medium`, `high`, `extra-high` (aliases: `max`, `xhigh`, `deep-think`).
+   - If `routing_notices` is returned, report it to the user before continuing.
    - If the user also included a question/task after the model or command, delegate the turn to `invoke_subagent(TypeName="gemini-web", Model="flash_lite", Role="{sub_role}", Prompt=...)` passing `host_session_key`.
+"""
+
+
+def _build_effort_skill_md() -> str:
+    effort_desc = _sanitize_single_line(
+        i18n.tr("Gemini Web 思考强度选择器 — 手动选择 auto/low/medium/high/extra-high（max），不切换当前模型。")
+    )
+    effort_q = i18n.tr("选择思考强度 / effort：")
+    effort_lines = _effort_menu_lines()
+    return f"""---
+name: gemini-web-effort
+description: >-
+  {effort_desc}
+---
+
+# `/gemini-web-effort` — Manual Thinking Effort Picker
+
+Always determine `host_session_key` from `[Gemini Web Selector Context]` or `<user_information>` `Conversation ID` (fallback: `<workspace>-main`).
+
+1. Present a clean single-select effort menu via `ask_question` (`is_multi_select=False`, question: `"{effort_q}"`):
+{effort_lines}
+2. Call `agx_mcp_model(session_key=<host_session_key>, effort=<chosen_effort>, relay_enabled=True)` (from MCP server `agx-relay_gemini` or `agx`).
+3. If the response contains `routing_notices`, tell the user the requested model is unavailable and auto-switched to the available model; otherwise confirm one line with `active_model_display` and `active_effort`.
 """
 
 
@@ -539,6 +584,28 @@ def _build_claude_one_click_cmd_md(preset: dict[str, str]) -> str:
         f"3. If `$ARGUMENTS` is empty, confirm in one line: `{confirm_msg}`\n"
         "4. If `$ARGUMENTS` contains a prompt, delegate it to the Haiku subagent `gemini-web` via Claude's Task/Agent subagent tool with `host_session_key`, and present Gemini Web's reply verbatim.\n"
     )
+
+
+def _build_claude_effort_cmd_md() -> str:
+    effort_desc = json.dumps(
+        _sanitize_single_line(i18n.tr("Gemini Web · 手动选择思考强度 effort（auto/low/medium/high/extra-high）")),
+        ensure_ascii=False,
+    )
+    options = "\n".join(f"- `{label}` -> `effort=\"{val}\"`" for val, label in RELAY_EFFORT_CHOICES)
+    return f"""---
+description: {effort_desc}
+argument-hint: "[auto|low|medium|high|extra-high]"
+---
+
+User invoked `/gemini-web-effort $ARGUMENTS`.
+
+Determine `host_session_key` from `[Gemini Web Selector Context]` (fallback to `<workspace>-claude`).
+
+1. If `$ARGUMENTS` is empty, present a clean single-choice effort menu (using `AskUserQuestion` if available, otherwise list numbered options):
+{options}
+2. Call MCP tool `agx_mcp_model(session_key=<host_session_key>, effort=<chosen_or_argument>, relay_enabled=True)` (from MCP server `agx`).
+3. If the tool response returns non-empty `routing_notices`, tell the user first that the requested model is not available on this account and which available model was auto-switched to; then confirm one short line with active model and effort.
+"""
 
 
 def _build_claude_off_cmd_md() -> str:
@@ -619,6 +686,21 @@ def _build_opencode_one_click_cmd_md(preset: dict[str, str]) -> str:
         "   - While a call returns `running`, poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal (`completed`, `needs_approval`, `needs_input`, `failed`, `cancelled`).\n"
         "   - If the task requires local writes or checks the relay returned, execute them on the host, then run Orchestrator Verification & Triage against disk/runtime (confirm `verified_after_write=True` / `checks` and run a syntax/test/HTTP check on modified files). If bugs or misses remain: fix small localized issues directly on the host and re-verify; for complex logic or multi-file bugs, escalate to Web `4 Neon` (`agx_snapgent_run` / `agx_relay_chat` with `model=\"neon\", effort=\"high\"`) with exact failure logs, then re-verify. Present the verified Gemini Web response verbatim.\n"
         "   - If status is `needs_approval` or `needs_input`, show the exact card/options to the user without auto-approving.\n"
+    )
+
+
+def _build_opencode_effort_cmd_md() -> str:
+    options = "\n".join(f"- `{label}` -> `effort=\"{val}\"`" for val, label in RELAY_EFFORT_CHOICES)
+    return (
+        "---\n"
+        'description: "Gemini Web · Choose thinking effort manually (auto/low/medium/high/extra-high) without switching model"\n'
+        "---\n\n"
+        "You are running inside OpenCode. The agx MCP server (server name `agx`, tools prefixed `agx_`) is the relay.\n\n"
+        "1. Determine `session_key`: use `host_session_key` from `[Gemini Web Selector Context]` (active OpenCode `ses_...` id); fallback `<workspace>-main`.\n"
+        "2. If `$ARGUMENTS` is empty, ask the user to pick one effort (single-choice menu if available):\n"
+        f"{options}\n"
+        "3. Call MCP tool `agx_mcp_model` with `session_key=<session_key>, effort=<chosen_or_argument>, relay_enabled=true`.\n"
+        "4. If the response contains `routing_notices`, tell the user first which requested model is unavailable and which available model was auto-switched to; otherwise confirm active model + effort in one line.\n"
     )
 
 
@@ -858,6 +940,21 @@ def _build_generic_one_click_cmd_md(preset: dict[str, str], *, harness_label: st
     )
 
 
+def _build_generic_effort_cmd_md(*, harness_label: str, fallback_key: str) -> str:
+    options = "\n".join(f"   - `{label}` -> `effort=\"{val}\"`" for val, label in RELAY_EFFORT_CHOICES)
+    return (
+        "---\n"
+        'description: "Gemini Web · Choose thinking effort manually (auto/low/medium/high/extra-high) without switching model"\n'
+        "---\n\n"
+        f"You are running inside {harness_label}. The agx MCP server (`agx`, tools `agx_*`) is the sticky Gemini Web relay.\n\n"
+        f"1. Determine `session_key`: use your active session/conversation id if available, otherwise `{fallback_key}`.\n"
+        "2. If no effort argument was provided, present a clean single-choice effort menu:\n"
+        f"{options}\n"
+        "3. Call MCP tool `agx_mcp_model` with `session_key=<session_key>, effort=<chosen>, relay_enabled=true`.\n"
+        "4. If the response contains `routing_notices`, tell the user first that the requested model is not available on this account and which available model was auto-switched to; then confirm active model + effort in one line.\n"
+    )
+
+
 def _build_generic_off_cmd_md(*, fallback_key: str) -> str:
     return (
         "---\n"
@@ -922,7 +1019,11 @@ def _prune_stale_relay_dropdowns(folder: Path, preset_slugs: set[str]) -> None:
     """删除上一轮账号模型遗留的 `gemini-web-<slug>.md` 下拉命令（保留本次预设与 auto/off）。"""
     if not folder.is_dir():
         return
-    keep = {f"gemini-web-{slug}.md" for slug in preset_slugs} | {"gemini-web-auto.md", "gemini-web-off.md"}
+    keep = {f"gemini-web-{slug}.md" for slug in preset_slugs} | {
+        "gemini-web-auto.md",
+        "gemini-web-off.md",
+        "gemini-web-effort.md",
+    }
     for p in folder.glob("gemini-web*.md"):
         if p.is_file() and p.name not in keep:
             try:
@@ -960,6 +1061,9 @@ def install_cursor_relay(*, cursor_dir: Path | None = None, state: dict[str, Any
     off_p = cmds_dir / "gemini-web-off.md"
     off_p.write_text(_build_generic_off_cmd_md(fallback_key="<workspace>-cursor"), encoding="utf-8")
     written.append(off_p)
+    effort_p = cmds_dir / "gemini-web-effort.md"
+    effort_p.write_text(_build_generic_effort_cmd_md(harness_label="Cursor", fallback_key="<workspace>-cursor"), encoding="utf-8")
+    written.append(effort_p)
     rule_p = rules_dir / "agx-relay.mdc"
     rule_p.write_text(_CURSOR_STICKY_RULE_MDC, encoding="utf-8")
     written.append(rule_p)
@@ -1010,6 +1114,9 @@ def install_codex_relay(*, codex_dir: Path | None = None, state: dict[str, Any] 
     off_p = prompts_dir / "gemini-web-off.md"
     off_p.write_text(_build_generic_off_cmd_md(fallback_key="<workspace>-codex"), encoding="utf-8")
     written.append(off_p)
+    effort_p = prompts_dir / "gemini-web-effort.md"
+    effort_p.write_text(_build_generic_effort_cmd_md(harness_label="Codex CLI", fallback_key="<workspace>-codex"), encoding="utf-8")
+    written.append(effort_p)
     if _ensure_codex_mcp_server(c_dir, remove=False):
         written.append(c_dir / "config.toml")
     return written
@@ -1092,6 +1199,10 @@ def install_opencode_relay(
     off_p = cmds_dir / "gemini-web-off.md"
     off_p.write_text(_build_opencode_off_cmd_md(), encoding="utf-8")
     written.append(off_p)
+
+    effort_p = cmds_dir / "gemini-web-effort.md"
+    effort_p.write_text(_build_opencode_effort_cmd_md(), encoding="utf-8")
+    written.append(effort_p)
 
     # Ensure `mcp.agx` exists in opencode.json / opencode.jsonc so any OpenCode install has agx tools ready
     oc_jsonc = oc_dir / "opencode.jsonc"
@@ -1203,10 +1314,11 @@ def materialize_antigravity_plugin(
     (root / "agents").mkdir(parents=True, exist_ok=True)
     (root / "skills" / "gemini-web").mkdir(parents=True, exist_ok=True)
     (root / "skills" / "gemini-web-off").mkdir(parents=True, exist_ok=True)
+    (root / "skills" / "gemini-web-effort").mkdir(parents=True, exist_ok=True)
     (root / "skills" / "gemini-mcp").mkdir(parents=True, exist_ok=True)
 
     top_cmd = f"/gemini-web-{presets[0]['slug']}" if presets else "/gemini-web-neon"
-    suggested = ["/gemini-web", top_cmd, "/gemini-web-off"]
+    suggested = ["/gemini-web", top_cmd, "/gemini-web-effort", "/gemini-web-off"]
     manifest = {
         "name": PLUGIN_NAME,
         "displayName": "AGX Gemini Web Subagent Selector",
@@ -1226,7 +1338,8 @@ def materialize_antigravity_plugin(
     (root / "README.md").write_text(
         "# AGX Gemini Web Subagent Selector\n\n"
         "Select Gemini Web models directly from the `/` dropdown or `/agents` picker while offloading all MCP polling to an isolated `flash_lite` Subagent:\n\n"
-        "- `/gemini-web` — Interactive single-select popup for your account's Gemini Web models\n"
+        "- `/gemini-web` — Interactive single-select popup for your account's Gemini Web models (with effort picker)\n"
+        "- `/gemini-web-effort` — Manual thinking effort picker (auto / low / medium / high / extra-high)\n"
         f"{slash_bullets}\n"
         "- `/gemini-web-off` — Disable Subagent forwarding and return to the host model\n",
         encoding="utf-8",
@@ -1296,6 +1409,7 @@ def materialize_antigravity_plugin(
 
     (root / "skills" / "gemini-web" / "SKILL.md").write_text(_build_picker_skill_md(presets), encoding="utf-8")
     (root / "skills" / "gemini-web-off" / "SKILL.md").write_text(_build_gemini_web_off_skill_md(), encoding="utf-8")
+    (root / "skills" / "gemini-web-effort" / "SKILL.md").write_text(_build_effort_skill_md(), encoding="utf-8")
     (root / "skills" / "gemini-mcp" / "SKILL.md").write_text(_build_gemini_mcp_compat_skill_md(), encoding="utf-8")
     for p in presets:
         s_dir = root / "skills" / f"gemini-web-{p['slug']}"
@@ -1468,6 +1582,7 @@ def install_claude_code_agents(
     claude_settings_path: Path | None = None,
     merge_mcp: bool = True,
     state: dict[str, Any] | None = None,
+    refresh_assets_only: bool = False,
 ) -> list[Path]:
     """为 Claude Code 安装 `haiku` 轻量 Subagent (`gemini-web*.md`)、下拉斜杠命令与 `UserPromptSubmit` 持久转发钩子。"""
     st = _load_effective_relay_state(state)
@@ -1521,6 +1636,18 @@ def install_claude_code_agents(
         enforce_mode=False,
     )
     written.append(off_cmd)
+
+    effort_cmd = cmds_dir / "gemini-web-effort.md"
+    mb._atomic_write_user_config(
+        effort_cmd,
+        _build_claude_effort_cmd_md(),
+        mode=0o644,
+        enforce_mode=False,
+    )
+    written.append(effort_cmd)
+
+    if refresh_assets_only:
+        return written
 
     hook_script_p = hooks_dir / _CLAUDE_HOOK_SCRIPT_NAME
     mb._atomic_write_user_config(hook_script_p, _PRE_INVOCATION_SCRIPT, mode=0o755, enforce_mode=True)
@@ -1581,6 +1708,76 @@ def uninstall_claude_code_agents(
     except Exception:  # noqa: BLE001
         pass
     return removed
+
+
+def _mirror_generated_plugin_dir(src: Path, dst: Path) -> None:
+    """将重新生成的插件文件同步到已安装插件目录，并清理上一轮模型遗留的生成项（不碰其他插件文件）。"""
+    dst.mkdir(parents=True, exist_ok=True)
+    (dst / "agents").mkdir(parents=True, exist_ok=True)
+    (dst / "skills").mkdir(parents=True, exist_ok=True)
+    src_agents = {p.name for p in (src / "agents").glob("gemini-web*.md") if p.is_file()}
+    for p in (dst / "agents").glob("gemini-web*.md"):
+        if p.is_file() and p.name not in src_agents:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+    src_skills = {p.name for p in (src / "skills").iterdir() if p.is_dir() and p.name.startswith("gemini-web")}
+    for p in (dst / "skills").iterdir():
+        if p.is_dir() and p.name.startswith("gemini-web") and p.name not in src_skills:
+            shutil.rmtree(p, ignore_errors=True)
+    for root, _dirs, files in os.walk(src):
+        rel = Path(root).relative_to(src)
+        target_dir = dst / rel
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for fn in files:
+            try:
+                shutil.copy2(Path(root) / fn, target_dir / fn)
+            except OSError:
+                pass
+
+
+def refresh_installed_relay_assets(state: dict[str, Any] | None = None) -> list[str]:
+    """仅刷新已经安装过 `/gemini-web*` 资产的宿主插件/命令（不会给未安装的宿主新建文件）。"""
+    st = _load_effective_relay_state(state)
+    updated: list[str] = []
+    home = Path.home()
+    agy_dir = home / ".gemini" / "config" / "plugins" / PLUGIN_NAME
+    if (agy_dir / "plugin.json").is_file():
+        try:
+            src = materialize_antigravity_plugin(state=st)
+            _mirror_generated_plugin_dir(src, agy_dir)
+            updated.append("Antigravity")
+        except Exception:  # noqa: BLE001
+            pass
+    if (home / ".claude" / "commands" / "gemini-web.md").is_file():
+        try:
+            install_claude_code_agents(merge_mcp=False, state=st, refresh_assets_only=True)
+            updated.append("Claude Code")
+        except Exception:  # noqa: BLE001
+            pass
+    oc_dir = _opencode_config_dir()
+    if (oc_dir / "commands" / "gemini-web.md").is_file():
+        try:
+            install_opencode_relay(state=st)
+            updated.append("OpenCode")
+        except Exception:  # noqa: BLE001
+            pass
+    codex_dir = Path(os.environ.get("CODEX_HOME") or (home / ".codex"))
+    if (codex_dir / "prompts" / "gemini-web.md").is_file():
+        try:
+            install_codex_relay(codex_dir=codex_dir, state=st)
+            updated.append("Codex CLI")
+        except Exception:  # noqa: BLE001
+            pass
+    cursor_dir = home / ".cursor"
+    if (cursor_dir / "commands" / "gemini-web.md").is_file():
+        try:
+            install_cursor_relay(cursor_dir=cursor_dir, state=st)
+            updated.append("Cursor")
+        except Exception:  # noqa: BLE001
+            pass
+    return updated
 
 
 def _cmd_mcp_agent(args: argparse.Namespace) -> int:

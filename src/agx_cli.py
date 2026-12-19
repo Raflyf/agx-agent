@@ -576,6 +576,8 @@ EFFORT_SPECS: dict[str, tuple[str, int]] = {
     # THINKING_LEVEL_EXTENDED(2) 才是 Carbon/Neon/Hydrogen 全系实际生效的最高深度思考档。
     "max": ("THINKING_LEVEL_EXTENDED", 2),
     "xhigh": ("THINKING_LEVEL_EXTENDED", 2),
+    "extra-high": ("THINKING_LEVEL_EXTENDED", 2),
+    "x-high": ("THINKING_LEVEL_EXTENDED", 2),
     "deep": ("THINKING_LEVEL_DEEP_THINK", 3),
     "deep-think": ("THINKING_LEVEL_DEEP_THINK", 3),
 }
@@ -2931,6 +2933,7 @@ def fetch_available_models(
     snlm0e: str = "",
     rpc_prefix: str = DEFAULT_RPC_PREFIX,
     source_path: str = "/agent",
+    timeout: int = 20,
 ) -> list[dict[str, str]]:
     """通过 batchexecute otAQ7b (GetUserStatus) 拉取当前账号实时可用模型列表（含 item[17] modeCategory）。"""
     try:
@@ -2942,7 +2945,7 @@ def fetch_available_models(
             f_sid=f_sid,
             snlm0e=snlm0e,
             rpc_prefix=rpc_prefix,
-            timeout=20,
+            timeout=timeout,
             source_path=source_path,
         )
     except Exception:
@@ -2974,6 +2977,101 @@ def fetch_available_models(
                     "mode_category": cat_enum,
                 })
     return models
+
+
+def models_fingerprint(models: Any) -> str:
+    """稳定指纹：只取影响别名/菜单的字段，忽略顺序与描述细节抖动。"""
+    if not isinstance(models, list):
+        return ""
+    rows = []
+    for m in models:
+        if not isinstance(m, dict):
+            continue
+        rows.append((
+            str(m.get("id") or "").strip().lower(),
+            str(m.get("title") or "").strip().lower(),
+            str(m.get("description") or "").strip().lower(),
+            str(m.get("mode_category") or "").strip(),
+        ))
+    rows.sort()
+    return json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
+
+
+def get_model_refresh_ttl_seconds() -> float:
+    raw = os.environ.get("AGX_MODEL_REFRESH_TTL_SEC", "").strip()
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return 1800.0
+
+
+def maybe_auto_refresh_models(
+    state: dict[str, Any],
+    cookie_str: str | None = None,
+    *,
+    force: bool = False,
+    ttl_sec: float | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """TTL 到期后静默拉取最新 otAQ7b 模型表；模型增删改时自动刷新已安装宿主菜单并落盘。"""
+    if not isinstance(state, dict) or not state.get("logged_in"):
+        return state, False
+    sf_override = state.get("_state_file")
+    if sf_override and Path(str(sf_override)).expanduser().resolve() != STATE_FILE.resolve():
+        return state, False
+    avail = state.get("available_models")
+    if not isinstance(avail, list) or not avail:
+        return state, False
+    ttl = get_model_refresh_ttl_seconds() if ttl_sec is None else max(0.0, float(ttl_sec))
+    if ttl <= 0 and not force:
+        return state, False
+    now = time.time()
+    try:
+        last = float(state.get("models_checked_at") or 0.0)
+    except (TypeError, ValueError):
+        last = 0.0
+    if last <= 0:
+        try:
+            last = time.mktime(time.strptime(str(state.get("synced_at") or ""), "%Y-%m-%d %H:%M:%S"))
+        except (TypeError, ValueError, OverflowError):
+            last = 0.0
+    if not force and last > 0 and (now - last) < ttl:
+        return state, False
+    cookie = (cookie_str or "").strip() or load_cookie()
+    if not cookie:
+        return state, False
+    new_models = fetch_available_models(
+        cookie_str=cookie,
+        bl=str(state.get("bl") or DEFAULT_BL),
+        f_sid=str(state.get("f_sid") or ""),
+        snlm0e=str(state.get("snlm0e") or ""),
+        rpc_prefix=str(state.get("rpc_prefix") or DEFAULT_RPC_PREFIX),
+        source_path=str(state.get("page_path") or "/agent"),
+        timeout=8,
+    )
+    old_fp = models_fingerprint(avail)
+    changed = bool(new_models) and models_fingerprint(new_models) != old_fp
+    with _state_flock():
+        latest = load_state() or dict(state)
+        latest["models_checked_at"] = now
+        if changed:
+            latest["available_models"] = new_models
+            latest["models_updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        save_state(latest)
+        state = latest
+    if changed:
+        refreshed: list[str] = []
+        try:
+            import mcp_relay_agent
+
+            refreshed = mcp_relay_agent.refresh_installed_relay_assets()
+        except Exception:  # noqa: BLE001
+            refreshed = []
+        state = dict(state)
+        state["_models_changed"] = True
+        state["_relay_assets_refreshed"] = refreshed
+    return state, changed
 
 
 def find_model_record(
@@ -3070,8 +3168,13 @@ def resolve_model_spec(
     model_input: str,
     mode_id_override: str,
     state: dict[str, Any],
+    *,
+    notices: list[str] | None = None,
 ) -> tuple[str, int, str]:
-    """将模型别名、真实代号（如 carbon/neon/hydrogen/helium）、枚举名、或 16 位 hex ID 解析为 (类别枚举, 类别整数, modeId)。"""
+    """将模型别名、真实代号（如 carbon/neon/hydrogen/helium）、枚举名、或 16 位 hex ID 解析为 (类别枚举, 类别整数, modeId)。
+
+    当账号没有所请求档位而自动降级到最高可用模型时，会向 `notices` 追加一条人类可读的说明（若提供）。
+    """
     raw = (model_input or "").strip()
     if raw.lower() in ("auto-best", "best"):
         raw, _ = pick_best_account_model(state)
@@ -3104,6 +3207,13 @@ def resolve_model_spec(
                     m_id = str(m.get("id") or "").strip()
                     m_cat = str(m.get("mode_category") or "").strip()
                     m_num = MODE_CATEGORY_ENUM_TO_INT.get(m_cat, 0)
+                    if notices is not None:
+                        disp = model_display_name_from_record(m) or best_alias
+                        notices.append(
+                            i18n.tr(
+                                f"模型 '{raw}' 在当前账号不可用；已自动切换为 '{disp}' ({m_cat or 'UNSPECIFIED'})。"
+                            )
+                        )
                     return m_cat, m_num, m_id
         return cat_enum, cat_num, resolved_id
 
@@ -3215,7 +3325,7 @@ def resolve_model_spec(
             if not cand_key or cand_key == lower_key:
                 continue
             try:
-                return resolve_model_spec(cand_key, override_id, state)
+                return resolve_model_spec(cand_key, override_id, state, notices=notices)
             except ValueError:
                 continue
 
@@ -3271,7 +3381,7 @@ def resolve_effort_spec(effort_input: str) -> tuple[str, int]:
     raise ValueError(
         i18n.tr(
             f"未知的 effort 档位 '{raw}'。支持: auto / low(standard) / medium / "
-            "high(extended) / max(xhigh, deep-think) 或 THINKING_LEVEL_*。"
+            "high(extended) / extra-high(max/xhigh) / deep-think 或 THINKING_LEVEL_*。"
         )
     )
 
@@ -3415,8 +3525,12 @@ def perform_sync(
         source_path=eff_page_path,
     )
 
+    models_changed = bool(available_models) and models_fingerprint(available_models) != models_fingerprint(
+        prev.get("available_models")
+    )
     state: dict[str, Any] = {
         "synced_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "models_checked_at": time.time(),
         "logged_in": logged_in,
         "email": email,
         "gaia_id": gaia_id,
@@ -3466,6 +3580,17 @@ def perform_sync(
         write_secret_file(target_sf, json.dumps(_strip_transient_state_keys(state), ensure_ascii=False, indent=2) + "\n")
         if write_env:
             save_env_file(state)
+    refreshed_assets: list[str] = []
+    if models_changed and logged_in:
+        try:
+            import mcp_relay_agent
+
+            refreshed_assets = mcp_relay_agent.refresh_installed_relay_assets()
+        except Exception:  # noqa: BLE001
+            refreshed_assets = []
+    if models_changed and not quiet:
+        harness_lbl = ", ".join(refreshed_assets) if refreshed_assets else i18n.tr("(尚未检测到已安装的宿主命令)")
+        print(pal.ok(f"[4/4] 检测到模型列表更新，已自动刷新下拉命令: {harness_lbl}"), flush=True)
     if not quiet:
         print_sync_report(state, show_secrets=show_secrets, palette=pal)
     return state
@@ -3617,7 +3742,10 @@ def build_graphql_payloads(
     if args.model is not None and args.mode_id is None:
         mode_id_arg = ""
 
-    mode_cat_enum, mode_cat_num, mode_id = resolve_model_spec(model_arg, mode_id_arg, state)
+    routing_notices: list[str] = []
+    mode_cat_enum, mode_cat_num, mode_id = resolve_model_spec(
+        model_arg, mode_id_arg, state, notices=routing_notices
+    )
     eff_effort_arg = (
         pick_best_account_model(state)[1]
         if str(effort_arg or "").strip().lower() in ("auto-best", "best")
@@ -3670,8 +3798,23 @@ def build_graphql_payloads(
         "thinking_num": thinking_num,
         "routing_variant_id": routing_variant_id,
         "feature_enum": feature_enum or "STANDARD_WEB_CHAT",
+        "routing_notices": routing_notices,
     }
     return req_obj, variables, meta
+
+
+def print_routing_notices(
+    meta: dict[str, Any],
+    palette: AnsiPalette | None = None,
+    *,
+    stream: Any = None,
+) -> None:
+    """输出模型自动降级/切换说明（结构化输出走 meta/JSON 字段，终端模式打印到 stdout；raw 模式写 stderr 避免污染正文）。"""
+    pal = palette or AnsiPalette("auto")
+    out = stream if stream is not None else sys.stdout
+    for notice in meta.get("routing_notices") or []:
+        if str(notice).strip():
+            print(pal.warn(f"⚠ {notice}"), flush=True, file=out)
 
 
 def print_effective_chat_meta(
@@ -5518,6 +5661,7 @@ def chat_http_mode(
     except KeyboardInterrupt:
         return _handle_turn_interrupt(live_printer, pal, result_out)
 
+    print_routing_notices(meta, palette=pal, stream=sys.stderr if getattr(args, "raw", False) else None)
     if not interactive:
         print_effective_chat_meta("http", meta, palette=pal)
     if args.print_curl:
@@ -5681,6 +5825,7 @@ def chat_webchannel_mode(
     )
     sapisid_auth = compute_sapisidhash(cookies) if cookies else ""
 
+    print_routing_notices(meta, palette=pal, stream=sys.stderr if getattr(args, "raw", False) else None)
     if not interactive:
         print_effective_chat_meta("webchannel", meta, palette=pal)
 
@@ -8676,11 +8821,22 @@ def cmd_models(args: argparse.Namespace) -> int:
             rpc_prefix=str(state.get("rpc_prefix") or DEFAULT_RPC_PREFIX),
         )
         if models:
+            models_changed = models_fingerprint(models) != models_fingerprint(state.get("available_models"))
             state["available_models"] = models
+            state["models_checked_at"] = time.time()
             if slot.is_legacy_root:
                 save_state(state)
             else:
                 _ap.save_slot_runtime_state(slot, state, cookie_str=cookie_str, persist_conversation=True)
+            if slot.is_legacy_root and models_changed:
+                try:
+                    import mcp_relay_agent
+
+                    mcp_relay_agent.refresh_installed_relay_assets(state)
+                except Exception:  # noqa: BLE001
+                    pass
+    elif slot.is_legacy_root:
+        state, _models_changed = maybe_auto_refresh_models(state, cookie_str)
 
     if not acct_arg and _ap.has_pool_accounts():
         merged_pool_models = _ap.merge_pool_available_models()
@@ -8737,6 +8893,7 @@ def cmd_models(args: argparse.Namespace) -> int:
     print(pal.header("支持的 --effort / -e 思考强度档位"))
     for alias, (enum_name, proto_num) in EFFORT_SPECS.items():
         print(f"  - {alias:14s} -> {enum_name} (525001261.field 16 = {proto_num})")
+    print(pal.meta("  提示: high / extra-high(max/xhigh) 服务端均映射 THINKING_LEVEL_EXTENDED(2)。"))
     return 0
 
 
@@ -8780,7 +8937,10 @@ def cmd_use(args: argparse.Namespace) -> int:
         else:
             id_val = saved.get("mode_id", "")
 
-        resolve_model_spec(m_val, id_val, state)
+        use_notices: list[str] = []
+        resolve_model_spec(m_val, id_val, state, notices=use_notices)
+        for notice in use_notices:
+            print(pal.warn(f"⚠ {notice}"), flush=True)
         if args.model is not None:
             saved["model"] = args.model.strip()
             touched_keys.add("model")
@@ -8969,6 +9129,12 @@ def cmd_chat(args: argparse.Namespace) -> int:
         )
         return 1
 
+    if active_slot is None or active_slot.is_legacy_root:
+        state, models_changed = maybe_auto_refresh_models(state, cookie_str)
+        if models_changed and not is_structured_out:
+            refreshed_lbl = ", ".join(state.get("_relay_assets_refreshed") or [])
+            print(pal.ok(f"检测到模型列表更新，已自动刷新下拉命令: {refreshed_lbl or i18n.tr('(尚未检测到已安装的宿主命令)')}"), flush=True)
+
     if getattr(args, "conversation_id", None):
         try:
             import interactive_support as _isup
@@ -9148,6 +9314,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
             ),
             "interactive_prompts": list(summary.get("interactive_prompts") or []),
             "errors": list(summary.get("errors") or []),
+            "routing_notices": list((res.get("meta") or {}).get("routing_notices") or []),
             "timed_out": bool(res.get("timed_out")),
         }
         if output_fmt == "json":
@@ -9375,14 +9542,14 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0 if http_status == "200" else 1
 
 
-REPL_EFFORT_CYCLE = ("high", "medium", "low", "auto")
+REPL_EFFORT_CYCLE = ("high", "extra-high", "medium", "low", "auto")
 REPL_THINK_CYCLE = ("expanded", "compact", "off")
 REPL_MARKDOWN_CYCLE = ("auto", "plain", "raw")
 REPL_SLASH_COMMANDS: tuple[tuple[str, str], ...] = (
     ("/help", "查看交互命令与快捷键帮助"),
     ("/model", "查看或切换模型（如 /model carbon）"),
     ("/m", "/model 的简写"),
-    ("/effort", "查看或切换思考强度（auto/low/medium/high/max）"),
+    ("/effort", "查看或切换思考强度（auto/low/medium/high/extra-high）"),
     ("/e", "/effort 的简写"),
     ("/think", "切换思考显示（expanded/compact/off）"),
     ("/thinking", "/think 的别名"),
@@ -9733,7 +9900,7 @@ class ReplSession:
         pal = self.pal
         print(pal.header("交互命令与快捷键"))
         print(f"  {pal.accent('/m, /model [代号]')}      {i18n.tr('查看或热切模型（如 /m carbon、/m neon、/m hydrogen、/m helium）')}")
-        print(f"  {pal.accent('/e, /effort [档位]')}     {i18n.tr('切换思考强度（auto / low / medium / high / max）')}")
+        print(f"  {pal.accent('/e, /effort [档位]')}     {i18n.tr('切换思考强度（auto / low / medium / high / extra-high）')}")
         print(f"  {pal.accent('/think [模式]')}          {i18n.tr('切换思考过程显示（expanded / compact / off）')}")
         print(f"  {pal.accent('/md, /markdown [模式]')}  {i18n.tr('切换去 Markdown 策略（auto / plain / raw）')}")
         print(f"  {pal.accent('/mode [通道]')}           {i18n.tr('切换通道（http / webchannel）')}")
@@ -9806,10 +9973,13 @@ class ReplSession:
                 print(pal.meta(f"类别别名: {', '.join(MODE_CATEGORY_SPECS.keys())}\n"))
                 return True
             try:
-                cat_enum, _, mid = resolve_model_spec(arg, "", self.state)
+                notices: list[str] = []
+                cat_enum, _, mid = resolve_model_spec(arg, "", self.state, notices=notices)
                 self.model = arg
                 self.mode_id = ""
                 disp = format_model_display(cat_enum, mid, self.state)
+                for notice in notices:
+                    print(pal.warn(f"⚠ {notice}"), flush=True)
                 print(i18n.tr(f"{pal.ok('✓')} 已切换模型为 {pal.model(disp)} {pal.meta(f'(effort={self.effort})')}") + "\n")
             except ValueError as exc:
                 print(pal.error(f"{exc}\n"))
@@ -9817,7 +9987,7 @@ class ReplSession:
 
         if cmd_l in ("/e", "/effort"):
             if not arg:
-                print(i18n.tr(f"当前 effort: {pal.model(self.effort)}  {pal.meta('(可选: auto / low / medium / high / max)')}") + "\n")
+                print(i18n.tr(f"当前 effort: {pal.model(self.effort)}  {pal.meta('(可选: auto / low / medium / high / extra-high)')}") + "\n")
                 return True
             try:
                 enum_name, _ = resolve_effort_spec(arg)
@@ -10431,6 +10601,12 @@ def _cmd_classic_repl(args: argparse.Namespace) -> int:
         )
         return 1
 
+    if slot.is_legacy_root:
+        state, models_changed = maybe_auto_refresh_models(state, cookie_str)
+        if models_changed:
+            refreshed_lbl = ", ".join(state.get("_relay_assets_refreshed") or [])
+            print(pal.ok(f"检测到模型列表更新，已自动刷新下拉命令: {refreshed_lbl or i18n.tr('(尚未检测到已安装的宿主命令)')}"), flush=True)
+
     session = ReplSession(args, state, cookie_str, pal)
     resolve_model_spec(session.model, session.mode_id, session.state)
     resolve_effort_spec(session.effort)
@@ -10561,7 +10737,7 @@ def _add_chat_runtime_options(subparser: argparse.ArgumentParser) -> None:
         "--thinking-level",
         dest="effort",
         default=None,
-        help="思考强度: auto / low(standard) / medium / high(extended) / max(xhigh/deep-think)",
+        help="思考强度: auto / low(standard) / medium / high(extended) / extra-high(max/xhigh) / deep-think",
     )
     subparser.add_argument("--routing-variant-id", default=None, help="指定 routingVariantId")
     subparser.add_argument(
@@ -10754,7 +10930,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_use = sub.add_parser("use", help="设置或重置默认的模型、effort、传输模式与 Agent 模式")
     p_use.add_argument("-m", "--model", "--mode-category", dest="model", default=None, help="默认模型代号(如 carbon/neon/hydrogen/helium)、类别或 16 位 modeId")
     p_use.add_argument("--mode-id", default=None, help="默认 16 位十六进制 modeId（传 auto/clear 可清除）")
-    p_use.add_argument("-e", "--effort", "--thinking-level", dest="effort", default=None, help="默认思考强度 (auto/low/medium/high/max)")
+    p_use.add_argument("-e", "--effort", "--thinking-level", dest="effort", default=None, help="默认思考强度 (auto/low/medium/high/extra-high)")
     p_use.add_argument("--mode", choices=("http", "webchannel"), default=None, help="默认传输模式")
     p_use.add_argument("--feature-mode", choices=("auto", "remy", "janus", "vesper", "chat"), default=None, help="默认 Agent 子模式 (auto / remy / janus / vesper / chat)")
     p_use.add_argument("--routing-variant-id", default=None, help="默认 routingVariantId")
@@ -10882,6 +11058,8 @@ def build_parser() -> argparse.ArgumentParser:
         if args.json:
             print(json.dumps(res, ensure_ascii=False, indent=2))
         else:
+            for notice in res.get("routing_notices") or []:
+                print(f"⚠ {notice}", file=sys.stderr, flush=True)
             if res.get("modified_files"):
                 print("Modified files: " + ", ".join(res["modified_files"]), file=sys.stderr)
             print(res.get("text") or "")
@@ -10893,7 +11071,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_snap.add_argument("prompt", help="Task or prompt for Gemini Web + snapgent tools")
     p_snap.add_argument("--cwd", default="", help="Workspace directory (default: current directory)")
     p_snap.add_argument("-m", "--model", default=None, help="Model alias (neon / hydrogen / helium / auto)")
-    p_snap.add_argument("--effort", default=None, help="Thinking effort (auto / low / medium / high / max)")
+    p_snap.add_argument("--effort", default=None, help="Thinking effort (auto / low / medium / high / extra-high)")
     p_snap.add_argument("-c", "--conversation", default="", help="Resume existing Gemini Web conversation ID (c_xxx)")
     p_snap.add_argument("--max-steps", type=int, default=15, help="Max tool-calling rounds (default: 15)")
     p_snap.add_argument("--config", default="", help="Path to snapgent config.json")

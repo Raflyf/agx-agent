@@ -539,6 +539,8 @@ def resolve_vertex_model(
     raw_model: str,
     state: dict[str, Any],
     default_model: str = "",
+    *,
+    notices: list[str] | None = None,
 ) -> tuple[str, str, str]:
     """将 Vertex 请求中的模型名解析为 (bg3_model_arg, mode_id, canonical_model_version)。"""
     cleaned = strip_model_resource_prefix(raw_model)
@@ -556,7 +558,7 @@ def resolve_vertex_model(
             slug = _slugify_model_name(disp)
             mid = str(rec.get("id") or "").strip()
             if low == slug or (mid and low == mid.lower()):
-                cat_enum, _, resolved_id = ga.resolve_model_spec(mid or disp, "", state)
+                cat_enum, _, resolved_id = ga.resolve_model_spec(mid or disp, "", state, notices=notices)
                 return (mid or disp), resolved_id, (slug or cleaned)
 
     # 2. 尝试直接解析或去掉 gemini- 前缀解析（如 gemini-4-carbon -> 4-carbon / carbon）
@@ -568,7 +570,7 @@ def resolve_vertex_model(
 
     for cand in candidates:
         try:
-            _, _, resolved_id = ga.resolve_model_spec(cand, "", state)
+            _, _, resolved_id = ga.resolve_model_spec(cand, "", state, notices=notices)
             canonical = low if low.startswith("gemini-") else _slugify_model_name(cleaned) or cleaned
             return cand, resolved_id, canonical
         except ValueError:
@@ -1262,6 +1264,53 @@ class _LiveRuntimeStore:
         self._state_sig: tuple[int, int, int] = (-1, -1, -1)
         self._state: dict[str, Any] = {}
         self._last_chrome_probe_ts: float = 0.0
+        self._model_refresh_lock = threading.Lock()
+        self._model_refresh_running = False
+        self._last_model_refresh_kick_ts: float = 0.0
+
+    def _maybe_schedule_model_refresh(self, cookie_str: str, state: dict[str, Any]) -> None:
+        """TTL 到期时在后台线程拉取最新模型表并刷新宿主菜单，避免阻塞当前网关请求。"""
+        try:
+            if not cookie_str or not state.get("logged_in"):
+                return
+            avail = state.get("available_models")
+            if not isinstance(avail, list) or not avail:
+                return
+            ttl = ga.get_model_refresh_ttl_seconds()
+            if ttl <= 0:
+                return
+            now = time.time()
+            try:
+                last = float(state.get("models_checked_at") or 0.0)
+            except (TypeError, ValueError):
+                last = 0.0
+            if last <= 0:
+                try:
+                    last = time.mktime(time.strptime(str(state.get("synced_at") or ""), "%Y-%m-%d %H:%M:%S"))
+                except (TypeError, ValueError, OverflowError):
+                    last = 0.0
+            if last > 0 and (now - last) < ttl:
+                return
+            if now - self._last_model_refresh_kick_ts < 15.0:
+                return
+            with self._model_refresh_lock:
+                if self._model_refresh_running:
+                    return
+                self._model_refresh_running = True
+                self._last_model_refresh_kick_ts = now
+
+            def _worker() -> None:
+                try:
+                    ga.maybe_auto_refresh_models(state, cookie_str)
+                except Exception:  # noqa: BLE001
+                    pass
+                finally:
+                    with self._model_refresh_lock:
+                        self._model_refresh_running = False
+
+            threading.Thread(target=_worker, name="agx-model-refresh", daemon=True).start()
+        except Exception:  # noqa: BLE001
+            pass
 
     @staticmethod
     def _safe_sig(path: Path) -> tuple[int, int, int]:
@@ -1318,6 +1367,7 @@ class _LiveRuntimeStore:
                     except Exception:  # noqa: BLE001
                         pass
 
+            self._maybe_schedule_model_refresh(cookie_str, self._state)
             return cookie_str, copy.deepcopy(self._state)
 
 
@@ -1426,7 +1476,7 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
         )
         self.send_header(
             "Access-Control-Expose-Headers",
-            "X-Agx-Actual-Model, X-Agx-Resolved-Category, X-Agx-Transport",
+            "X-Agx-Actual-Model, X-Agx-Resolved-Category, X-Agx-Transport, X-Agx-Routing-Notices",
         )
         attr: dict[str, str] = getattr(self, "_upstream_attr", None) or {}
         if attr.get("actual_model"):
@@ -1435,6 +1485,9 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("X-Agx-Resolved-Category", attr["resolved_category"])
         if attr.get("transport"):
             self.send_header("X-Agx-Transport", attr["transport"])
+        routing_notices = [str(n).strip() for n in (getattr(self, "_routing_notices", None) or []) if str(n).strip()]
+        if routing_notices:
+            self.send_header("X-Agx-Routing-Notices", self._sanitize_header_val(" | ".join(routing_notices)))
 
     def _is_pool_routing_enabled(self) -> bool:
         return bool(
@@ -1855,11 +1908,13 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
         raw_model: str,
         state: dict[str, Any],
         default_model: str = "",
+        *,
+        notices: list[str] | None = None,
     ) -> tuple[str, str, str, str, str]:
-        return mb.split_model_and_effort_suffix(
-            raw_model,
-            lambda cand: resolve_vertex_model(cand, state, default_model=default_model),
-        )
+        def _resolver(cand: str) -> tuple[str, str, str]:
+            return resolve_vertex_model(cand, state, default_model=default_model, notices=notices)
+
+        return mb.split_model_and_effort_suffix(raw_model, _resolver)
 
     def _resolve_transport_and_feature(
         self,
@@ -2068,9 +2123,11 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                     "Gemini Agent backend is not logged in. Run `agx login` first.",
                 )
 
+            self._routing_notices = []
+            turn_notices: list[str] = []
             try:
                 bg3_model, mode_id, canonical_model, inferred_effort, _ = self._resolve_model_with_suffix(
-                    raw_model, slot_state, default_model
+                    raw_model, slot_state, default_model, notices=turn_notices
                 )
             except (VertexApiError, mb.ProtocolApiError, ValueError) as exc:
                 if use_pool and has_next:
@@ -2078,6 +2135,7 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                 if isinstance(exc, (VertexApiError, mb.ProtocolApiError)):
                     raise
                 self._raise_gateway_error(protocol, 400, "INVALID_ARGUMENT", str(exc))
+            self._routing_notices = list(dict.fromkeys(n for n in turn_notices if str(n).strip()))
 
             effort, include_thoughts = resolve_effort_fn(inferred_effort)
             transport, feature_mode, conv_id = self._resolve_transport_and_feature(
@@ -4852,7 +4910,7 @@ def register_gateway_subparser(
         sp.add_argument("--project", default=None, help=f"模拟 GCP Project ID（默认 {DEFAULT_GW_PROJECT}）")
         sp.add_argument("--location", default=None, help=f"模拟 Vertex Location（默认 {DEFAULT_GW_LOCATION}）")
         sp.add_argument("-m", "--model", default=None, help="默认回退模型")
-        sp.add_argument("-e", "--effort", default=None, help="默认思考强度 (auto/low/medium/high/max)")
+        sp.add_argument("-e", "--effort", default=None, help="默认思考强度 (auto/low/medium/high/extra-high)")
         sp.add_argument("--mode", choices=("http", "webchannel"), default=None, help="上游 BG3 传输通道（默认 webchannel，完整支持 Carbon/Neon）")
         sp.add_argument("--feature-mode", choices=("auto", "remy", "janus", "vesper", "chat"), default=None, help="上游 Agent 子模式")
         sp.add_argument("--key-style", choices=("vertex", "aiza"), default="vertex", help="Key 风格: vertex(AQ.xxx) / aiza(AIzaSy...)")

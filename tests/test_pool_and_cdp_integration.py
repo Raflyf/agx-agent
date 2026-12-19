@@ -9,8 +9,10 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 import zlib
 from pathlib import Path
@@ -487,6 +489,45 @@ class GatewayPoolRoutingAndFailoverTests(_IsolatedAgxHomeTestCase):
                 [("pro-1", "scotty_blob_for_pro-1"), ("pro-2", "scotty_blob_for_pro-2")],
             )
 
+    def test_single_account_gateway_exposes_downgrade_notice_header(self) -> None:
+        state = _plus_state(email="single@example.com", gaia_id="4040")
+        state["models_checked_at"] = time.time()
+        ga.write_secret_file(self.base_dir / "cookie.txt", "__Secure-1PSID=root_ck; SAPISID=root_sap\n")
+        ga.write_secret_file(
+            self.base_dir / "session_state.json",
+            json.dumps(state, ensure_ascii=False),
+        )
+        _, port, api_key = self._start_live_gateway()
+        observed: dict[str, Any] = {}
+
+        def _fake_turn(prompt: str, st: dict[str, Any], cookie_str: str, **kwargs: Any) -> dict[str, Any]:
+            observed.update(kwargs)
+            snap = {"text": "Downgraded reply", "thoughts": [], "responseId": "r_dg_1", "phases": ["COMPLETED"]}
+            if callable(kwargs.get("on_frame")):
+                kwargs["on_frame"](snap, {})
+            return {"ok": True, "http_status": "200", "summary": snap}
+
+        with (
+            mock.patch.object(ga, "_load_user_cfg", return_value={}),
+            mock.patch.object(ga, "stream_gemini_turn", side_effect=_fake_turn),
+        ):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/v1/chat/completions",
+                data=json.dumps({
+                    "model": "carbon",
+                    "messages": [{"role": "user", "content": "Use unavailable premium model"}],
+                }).encode("utf-8"),
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                doc = json.loads(resp.read().decode("utf-8"))
+                notice_hdr = urllib.parse.unquote(resp.headers.get("X-Agx-Routing-Notices") or "")
+
+        self.assertEqual(doc["choices"][0]["message"]["content"], "Downgraded reply")
+        self.assertEqual(observed.get("mode_id"), "1111111111111111")
+        self.assertIn("carbon", notice_hdr)
+        self.assertIn("4 Hydrogen", notice_hdr)
+
 
 class CliCdpTuiMcpIntegrationTests(_IsolatedAgxHomeTestCase):
     def test_account_cli_commands_and_root_adoption(self) -> None:
@@ -756,6 +797,43 @@ class CliCdpTuiMcpIntegrationTests(_IsolatedAgxHomeTestCase):
                 self.assertEqual(app.bound_account, "ultra-backup")
                 self.assertTrue(app.handle_slash_command("/account auto"))
                 self.assertEqual(app.bound_account, "")
+
+    def test_refresh_installed_relay_assets_only_updates_installed_hosts(self) -> None:
+        state = _pro_state(email="refresh@example.com", gaia_id="6060")
+        fake_home = self.base_dir / "fakehome"
+        fake_home.mkdir(parents=True, exist_ok=True)
+        xdg_root = self.base_dir / "xdg"
+        codex_home = self.base_dir / "codexhome"
+        with (
+            mock.patch.object(mra.Path, "home", return_value=fake_home),
+            mock.patch.dict(
+                "os.environ",
+                {"XDG_CONFIG_HOME": str(xdg_root), "CODEX_HOME": str(codex_home)},
+                clear=False,
+            ),
+        ):
+            self.assertEqual(mra.refresh_installed_relay_assets(state), [])
+            self.assertFalse((fake_home / ".claude").exists())
+            self.assertFalse((fake_home / ".gemini").exists())
+            self.assertFalse((fake_home / ".cursor").exists())
+
+            c_cmds = fake_home / ".claude" / "commands"
+            c_cmds.mkdir(parents=True, exist_ok=True)
+            (c_cmds / "gemini-web.md").write_text("# old picker\n", encoding="utf-8")
+            (c_cmds / "gemini-web-stale-model.md").write_text("# stale\n", encoding="utf-8")
+
+            self.assertEqual(mra.refresh_installed_relay_assets(state), ["Claude Code"])
+            self.assertFalse((c_cmds / "gemini-web-stale-model.md").exists())
+            self.assertTrue((c_cmds / "gemini-web-neon.md").is_file())
+            effort_cmd = (c_cmds / "gemini-web-effort.md").read_text(encoding="utf-8")
+            self.assertIn("extra-high", effort_cmd)
+            self.assertIn("routing_notices", effort_cmd)
+            self.assertFalse((fake_home / ".claude" / "settings.json").exists())
+            self.assertFalse((fake_home / ".claude" / "hooks" / "agx_gemini_web_hook.py").exists())
+            self.assertFalse((fake_home / ".gemini").exists())
+            self.assertFalse((fake_home / ".cursor").exists())
+            self.assertFalse((xdg_root / "opencode").exists())
+            self.assertFalse((codex_home / "prompts").exists())
 
     def test_cli_version_flag_and_posix_zombie_pid_detection(self) -> None:
         # 1) `agx --version` and `agx -V` route through `ga.main(...)` cleanly and exit 0

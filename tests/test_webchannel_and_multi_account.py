@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
 import sys
 import threading
+import time
 import unittest
 import urllib.parse
 import urllib.request
@@ -21,6 +23,7 @@ if str(SRC_DIR) not in sys.path:
 
 import agx_cli as ga  # noqa: E402
 import chrome_cookie as cc  # noqa: E402
+import mcp_server as ms  # noqa: E402
 import user_config as uc  # noqa: E402
 import vertex_gateway as vg  # noqa: E402
 
@@ -96,10 +99,13 @@ class WebChannelDefaultAndReconnectTests(unittest.TestCase):
             )
             self.assertEqual(rec_eff, "high")
 
-        # high / max / xhigh all map to THINKING_LEVEL_EXTENDED(2) so server never downgrades to STANDARD(1)
-        for alias in ("high", "extended", "max", "xhigh"):
+        # high / max / xhigh / extra-high all map to THINKING_LEVEL_EXTENDED(2) so server never downgrades to STANDARD(1)
+        for alias in ("high", "extended", "max", "xhigh", "extra-high", "x-high"):
             self.assertEqual(ga.resolve_effort_spec(alias), ("THINKING_LEVEL_EXTENDED", 2))
         self.assertEqual(ga.resolve_effort_spec("deep-think"), ("THINKING_LEVEL_DEEP_THINK", 3))
+        self.assertEqual(ga.resolve_effort_spec("auto"), ("THINKING_LEVEL_UNSPECIFIED", 0))
+        self.assertEqual(ga.resolve_effort_spec("low"), ("THINKING_LEVEL_STANDARD", 1))
+        self.assertEqual(ga.resolve_effort_spec("medium"), ("THINKING_LEVEL_MEDIUM", 4))
 
     def test_summary_is_failure_flags_routed_empty_cutoff(self) -> None:
         self.assertTrue(
@@ -471,6 +477,134 @@ class MultiAccountDiscoveryAndSelectionTests(unittest.TestCase):
         ):
             picked = ga._prompt_select_chrome_accounts(accounts, pal, default_index=0, non_interactive=False)
         self.assertIsNone(picked)
+
+
+class ModelCatalogRefreshAndNoticeTests(unittest.TestCase):
+    def _pro_only_state(self) -> dict[str, object]:
+        return {
+            "logged_in": True,
+            "available_models": [
+                {
+                    "id": "1111111111111111",
+                    "title": "4 Neon",
+                    "description": "Pro coding & reasoning",
+                    "mode_category": "MODE_CATEGORY_PRO",
+                },
+                {
+                    "id": "2222222222222222",
+                    "title": "Auto",
+                    "description": "Automatic routing",
+                    "mode_category": "MODE_CATEGORY_AUTO",
+                },
+            ],
+        }
+
+    def test_resolve_model_spec_auto_downgrade_emits_requested_and_substituted(self) -> None:
+        notices: list[str] = []
+        with mock.patch.object(ga, "_load_user_cfg", return_value={}):
+            cat, _, mid = ga.resolve_model_spec("carbon", "", self._pro_only_state(), notices=notices)
+        self.assertEqual(cat, "MODE_CATEGORY_PRO")
+        self.assertEqual(mid, "1111111111111111")
+        self.assertEqual(len(notices), 1)
+        self.assertIn("carbon", notices[0])
+        self.assertIn("4 Neon", notices[0])
+        self.assertIn("MODE_CATEGORY_PRO", notices[0])
+
+        gw_notices: list[str] = []
+        with mock.patch.object(ga, "_load_user_cfg", return_value={}):
+            _, resolved_id, _ = vg.resolve_vertex_model("carbon", self._pro_only_state(), notices=gw_notices)
+        self.assertEqual(resolved_id, "1111111111111111")
+        self.assertEqual(len(gw_notices), 1)
+        self.assertIn("carbon", gw_notices[0])
+        self.assertIn("4 Neon", gw_notices[0])
+
+    def test_mcp_extra_high_and_task_view_surface_routing_notices(self) -> None:
+        notices: list[str] = []
+        with mock.patch.object(ga, "_load_user_cfg", return_value={}):
+            m_val, e_val = ms._parse_mcp_model_and_effort(
+                "carbon", "extra-high", self._pro_only_state(), notices=notices
+            )
+        self.assertEqual((m_val, e_val), ("carbon", "extra-high"))
+        self.assertEqual(ga.resolve_effort_spec(e_val), ("THINKING_LEVEL_EXTENDED", 2))
+        self.assertEqual(len(notices), 1)
+        self.assertIn("carbon", notices[0])
+        self.assertIn("4 Neon", notices[0])
+
+        self.assertEqual(ms._parse_mcp_model_and_effort(None, "xhigh", self._pro_only_state())[1], "max")
+        self.assertEqual(
+            ms._parse_mcp_model_and_effort("neon-extra-high", None, self._pro_only_state()),
+            ("neon", "max"),
+        )
+        view = ms._public_task_view({
+            "task_id": "gt_test",
+            "status": "completed",
+            "display_text": "done",
+            "routing_notices": notices,
+        })
+        self.assertEqual(view["routing_notices"], notices)
+
+    def test_maybe_auto_refresh_models_ttl_and_installed_asset_refresh(self) -> None:
+        old_models = [
+            {
+                "id": "1111111111111111",
+                "title": "4 Hydrogen",
+                "description": "Fast",
+                "mode_category": "MODE_CATEGORY_FAST",
+            },
+            {
+                "id": "2222222222222222",
+                "title": "Auto",
+                "description": "Automatic routing",
+                "mode_category": "MODE_CATEGORY_AUTO",
+            },
+        ]
+        new_models = [
+            *old_models,
+            {
+                "id": "3333333333333333",
+                "title": "4 Helium",
+                "description": "Fast",
+                "mode_category": "MODE_CATEGORY_FAST",
+            },
+        ]
+        state = {
+            "logged_in": True,
+            "available_models": old_models,
+            "models_checked_at": 0.0,
+            "bl": "bl_test",
+        }
+        saved_holder = {"state": dict(state)}
+
+        def _fake_load() -> dict[str, object]:
+            return dict(saved_holder["state"])
+
+        def _fake_save(st: dict[str, object]) -> None:
+            saved_holder["state"] = dict(st)
+
+        with (
+            mock.patch.object(ga, "_state_flock", return_value=contextlib.nullcontext()),
+            mock.patch.object(ga, "load_state", side_effect=_fake_load),
+            mock.patch.object(ga, "save_state", side_effect=_fake_save),
+            mock.patch.object(ga, "fetch_available_models", return_value=new_models) as m_fetch,
+            mock.patch("mcp_relay_agent.refresh_installed_relay_assets", return_value=["OpenCode"]) as m_refresh,
+        ):
+            st, changed = ga.maybe_auto_refresh_models(state, "cookie=1", ttl_sec=1800)
+            self.assertTrue(changed)
+            self.assertTrue(st.get("_models_changed"))
+            self.assertEqual(st.get("_relay_assets_refreshed"), ["OpenCode"])
+            self.assertEqual([m["title"] for m in saved_holder["state"]["available_models"]], ["4 Hydrogen", "Auto", "4 Helium"])
+            self.assertGreater(float(saved_holder["state"]["models_checked_at"]), 0.0)
+            self.assertEqual(m_fetch.call_count, 1)
+            self.assertEqual(m_refresh.call_count, 1)
+
+            st2, changed2 = ga.maybe_auto_refresh_models(st, "cookie=1", ttl_sec=1800)
+            self.assertFalse(changed2)
+            self.assertEqual(m_fetch.call_count, 1)
+            self.assertEqual(m_refresh.call_count, 1)
+
+        # Order-insensitive fingerprint changes only when model metadata changes
+        self.assertEqual(ga.models_fingerprint(old_models), ga.models_fingerprint(list(reversed(old_models))))
+        self.assertNotEqual(ga.models_fingerprint(old_models), ga.models_fingerprint(new_models))
 
 
 if __name__ == "__main__":

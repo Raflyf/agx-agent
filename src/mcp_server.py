@@ -709,6 +709,17 @@ def run_detached_worker(task_id: str, worker_token: str) -> int:
                 cur["display_text"] = txt
                 cur["status_updates"] = live_statuses[-12:]
                 cur["errors"] = list(sg_res.get("errors") or [])
+                sg_notices = [
+                    str(n).strip()
+                    for n in (sg_res.get("routing_notices") or [])
+                    if str(n).strip()
+                ]
+                if sg_notices:
+                    existing_notices = list(cur.get("routing_notices") or [])
+                    for notice in sg_notices:
+                        if notice not in existing_notices:
+                            existing_notices.append(notice)
+                    cur["routing_notices"] = existing_notices
                 cur["updated_at"] = _utc_now_iso()
                 _write_task_unlocked(tid, cur)
             return 0 if sg_res.get("ok") else 1
@@ -793,6 +804,17 @@ def run_detached_worker(task_id: str, worker_token: str) -> int:
                 cur["rendered_svgs"] = rendered_svgs_meta
             cur["interactive_prompts"] = prompts
             cur["errors"] = err_list
+            meta_notices = [
+                str(n).strip()
+                for n in ((result.get("meta") or {}).get("routing_notices") or [])
+                if str(n).strip()
+            ]
+            if meta_notices:
+                existing_notices = list(cur.get("routing_notices") or [])
+                for notice in meta_notices:
+                    if notice not in existing_notices:
+                        existing_notices.append(notice)
+                cur["routing_notices"] = existing_notices
             cur["updated_at"] = _utc_now_iso()
             rounds = list(cur.get("rounds") or [])
             rounds.append({
@@ -875,6 +897,8 @@ def _public_task_view(task: dict[str, Any], *, max_text_chars: int = 16000) -> d
         "round_count": len(task.get("rounds") or []),
         "updated_at": task.get("updated_at") or "",
     }
+    if task.get("routing_notices"):
+        view["routing_notices"] = list(task.get("routing_notices") or [])
     if status == "running":
         view["live_thoughts"] = list(task.get("live_thoughts") or [])[-6:]
         view["live_statuses"] = list(task.get("live_statuses") or [])[-6:]
@@ -1001,6 +1025,10 @@ def _load_auth_or_auto_refresh(*, sync_if_missing: bool = False) -> tuple[dict[s
     """加载会话态与 Cookie；若缓存已标记掉线但绑定了本机 Chrome / CDP，后台无感刷新一次；若启用了多账号池则叠加全池模型视图。"""
     state = ga.load_state()
     cookie_str = ga.load_cookie()
+    try:
+        state, _models_updated = ga.maybe_auto_refresh_models(state, cookie_str)
+    except Exception:  # noqa: BLE001
+        pass
     if sync_if_missing and cookie_str and not state.get("synced_at"):
         state = ga.perform_sync(allow_unauth=False, quiet=True)
     if not state.get("logged_in"):
@@ -1109,8 +1137,9 @@ def _tool_task_start(args: dict[str, Any]) -> dict[str, Any]:
     effort_arg = str(args.get("effort") or "").strip() or None
     transport_arg = str(args.get("transport") or "").strip().lower() or None
     feature_arg = _validate_mcp_feature_arg(args.get("feature_mode"), state)
+    start_notices: list[str] = []
     if model_arg is not None:
-        ga.resolve_model_spec(model_arg, "", state)
+        ga.resolve_model_spec(model_arg, "", state, notices=start_notices)
     if effort_arg is not None:
         ga.resolve_effort_spec(effort_arg)
     if transport_arg is not None and transport_arg not in ("http", "webchannel"):
@@ -1152,6 +1181,8 @@ def _tool_task_start(args: dict[str, Any]) -> dict[str, Any]:
         "live_text_preview": "",
         "errors": [],
     }
+    if start_notices:
+        task_doc["routing_notices"] = list(dict.fromkeys(start_notices))
 
     with _task_flock(task_id):
         _write_task_unlocked(task_id, task_doc)
@@ -1287,6 +1318,7 @@ def _tool_task_reply(args: dict[str, Any]) -> dict[str, Any]:
         task["live_statuses"] = []
         task["live_text_preview"] = ""
         task["errors"] = []
+        task.pop("routing_notices", None)
         st_rep, _ = _load_auth_or_auto_refresh()
         rep_fm = _validate_mcp_feature_arg(args.get("feature_mode") or prev_req.get("feature_mode"), st_rep)
         task["pending_request"] = {
@@ -1313,6 +1345,7 @@ def _parse_mcp_model_and_effort(
     raw_model: str | None,
     raw_effort: str | None,
     state: dict[str, Any],
+    notices: list[str] | None = None,
 ) -> tuple[str | None, str | None]:
     """解析 MCP 模型与思考强度（兼容 `carbon-max`、`gemini-4-neon-xhigh` 等组合写法）。"""
     m_val = str(raw_model or "").strip() or None
@@ -1328,7 +1361,7 @@ def _parse_mcp_model_and_effort(
                 if low_no_gem.endswith(suffix) and len(low_no_gem) > len(suffix):
                     cand_base = low_no_gem[: len(low_no_gem) - len(suffix)]
                     try:
-                        ga.resolve_model_spec(cand_base, "", state)
+                        ga.resolve_model_spec(cand_base, "", state, notices=notices)
                         m_val = cand_base
                         if e_val is None:
                             e_val = eff
@@ -1337,15 +1370,24 @@ def _parse_mcp_model_and_effort(
                         continue
             else:
                 try:
-                    ga.resolve_model_spec(m_val, "", state)
+                    ga.resolve_model_spec(m_val, "", state, notices=notices)
                 except ValueError:
-                    ga.resolve_model_spec(low_no_gem, "", state)
+                    ga.resolve_model_spec(low_no_gem, "", state, notices=notices)
                     m_val = low_no_gem
         except ImportError:
-            ga.resolve_model_spec(m_val, "", state)
+            ga.resolve_model_spec(m_val, "", state, notices=notices)
 
     if e_val is not None:
-        eff_aliases = {"xhigh": "max", "deep-think": "max", "deep": "max", "extended": "high", "standard": "low", "minimal": "low"}
+        eff_aliases = {
+            "xhigh": "max",
+            "deep-think": "max",
+            "deep": "max",
+            "extended": "high",
+            "standard": "low",
+            "minimal": "low",
+            "extrahigh": "extra-high",
+            "x-high": "extra-high",
+        }
         e_val = eff_aliases.get(e_val, e_val)
         ga.resolve_effort_spec(e_val)
     return m_val, e_val
@@ -1435,7 +1477,8 @@ def _tool_mcp_model(args: dict[str, Any]) -> dict[str, Any]:
     """在 MCP 转发通道内部查看可选模型、热切换模型/思考强度、或开关/重置会话上下文转发绑定。"""
     state, cookie_str = _load_auth_or_auto_refresh()
     raw_sk = str(args.get("session_key") or "default").strip()
-    m_val, e_val = _parse_mcp_model_and_effort(args.get("model"), args.get("effort"), state)
+    model_notices: list[str] = []
+    m_val, e_val = _parse_mcp_model_and_effort(args.get("model"), args.get("effort"), state, notices=model_notices)
     f_val = _validate_mcp_feature_arg(args.get("feature_mode"), state)
     sub_id_arg = str(args.get("subagent_id") or "").strip() if args.get("subagent_id") is not None else None
 
@@ -1533,8 +1576,9 @@ def _tool_mcp_model(args: dict[str, Any]) -> dict[str, Any]:
     eff_model = str(rel.get("model") or defaults.get("model") or "auto")
     eff_effort = str(rel.get("effort") or defaults.get("effort") or "high")
     eff_feature = str(rel.get("feature_mode") or defaults.get("feature_mode") or "remy")
+    eff_notices: list[str] = []
     try:
-        cat_e, _, mid_e = ga.resolve_model_spec(eff_model, "", state)
+        cat_e, _, mid_e = ga.resolve_model_spec(eff_model, "", state, notices=eff_notices)
         eff_display = ga.format_model_display(cat_e, mid_e, state)
     except ValueError:
         eff_display = eff_model
@@ -1553,9 +1597,12 @@ def _tool_mcp_model(args: dict[str, Any]) -> dict[str, Any]:
         "turn_count": int(rel.get("turn_count") or 0),
         "last_task_id": rel.get("last_task_id") or "",
         "selectable_models": _build_mcp_selectable_catalog(state),
-        "selectable_efforts": ["auto", "low", "medium", "high", "max"],
+        "selectable_efforts": ["auto", "low", "medium", "high", "extra-high", "max"],
         "selectable_feature_modes": ["auto", *ga.FEATURE_MODE_MAP.keys()],
     }
+    routing_notices = list(dict.fromkeys([n for n in [*model_notices, *eff_notices] if str(n).strip()]))
+    if routing_notices:
+        res_obj["routing_notices"] = routing_notices
     if relay_on:
         res_obj["protocol_hint"] = (
             f"Smart sticky relay active for session_key='{rel['session_key']}': handle trivial/localized edits "
@@ -1578,7 +1625,10 @@ def _tool_relay_chat(args: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError(i18n.tr("当前未登录或 Cookie 已过期，请先在终端运行 `agx login` 连接本机 Chrome。"))
 
     raw_sk = str(args.get("session_key") or "default").strip()
-    m_override, e_override = _parse_mcp_model_and_effort(args.get("model"), args.get("effort"), state)
+    overlay_notices: list[str] = []
+    m_override, e_override = _parse_mcp_model_and_effort(
+        args.get("model"), args.get("effort"), state, notices=overlay_notices
+    )
     f_override = _validate_mcp_feature_arg(args.get("feature_mode"), state)
     sub_id_arg = str(args.get("subagent_id") or "").strip() if args.get("subagent_id") is not None else None
 
@@ -1662,11 +1712,15 @@ def _tool_relay_chat(args: dict[str, Any]) -> dict[str, Any]:
             rel["model"] = eff_model
         if not rel.get("effort"):
             rel["effort"] = eff_effort
+        eff_notices: list[str] = []
         try:
-            cat_d, _, mid_d = ga.resolve_model_spec(eff_model, "", state)
+            cat_d, _, mid_d = ga.resolve_model_spec(eff_model, "", state, notices=eff_notices)
             rel["model_display"] = ga.format_model_display(cat_d, mid_d, state)
         except ValueError:
             rel["model_display"] = eff_model
+        relay_notices = list(
+            dict.fromkeys([n for n in [*overlay_notices, *eff_notices] if str(n).strip()])
+        )
 
         conv_id = str(rel.get("conversation_id") or "")
         parent_req_id = str(rel.get("parent_request_id") or "")
@@ -1722,6 +1776,8 @@ def _tool_relay_chat(args: dict[str, Any]) -> dict[str, Any]:
             "live_text_preview": "",
             "errors": [],
         }
+        if relay_notices:
+            task_doc["routing_notices"] = relay_notices
 
         with _task_flock(task_id):
             _write_task_unlocked(task_id, task_doc)
@@ -1828,7 +1884,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "prompt": {"type": "string", "description": "必填：任务描述或提问内容"},
                 "conversation": {"type": "string", "description": "可选：续聊目标（c_xxx、网页 URL 或分享短链）"},
                 "model": {"type": "string", "description": "可选：模型代号（carbon / neon / hydrogen / helium / auto），默认沿用 agx 全局配置"},
-                "effort": {"type": "string", "description": "可选：思考强度（auto / low / medium / high / max）"},
+                "effort": {"type": "string", "description": "可选：思考强度（auto / low / medium / high / extra-high）"},
                 "feature_mode": {"type": "string", "enum": ["auto", "remy", "janus", "vesper", "chat"], "description": "可选：Agent 子模式（auto 自动检测 / remy 标准沙盒 / janus 设备操控 / vesper / chat 普通网页对话）"},
                 "transport": {"type": "string", "enum": ["http", "webchannel"], "description": "可选：传输通道"},
                 "timeout": {"type": "integer", "minimum": 30, "maximum": 3600, "default": 600, "description": "后台任务流式空闲超时秒数（默认 600，持续收到思考或正文期间自动续期）"},
@@ -1866,7 +1922,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "user_confirmed": {"type": "boolean", "default": False, "description": "154 安全确认门禁：仅在已向终端用户展示完整风险并获明确同意后才可设为 true"},
                 "elicitation_index": {"type": "integer", "minimum": 1, "description": "按 1-based 编号选中推荐追问选项"},
                 "model": {"type": "string", "description": "可选：续聊时热切换模型代号（carbon / neon / hydrogen / helium / auto）"},
-                "effort": {"type": "string", "description": "可选：续聊时覆盖思考强度（auto / low / medium / high / max）"},
+                "effort": {"type": "string", "description": "可选：续聊时覆盖思考强度（auto / low / medium / high / extra-high）"},
                 "feature_mode": {"type": "string", "enum": ["auto", "remy", "janus", "vesper", "chat"], "description": "可选：覆盖 Agent 子模式"},
                 "transport": {"type": "string", "enum": ["http", "webchannel"], "description": "可选：覆盖传输通道"},
                 "timeout": {"type": "integer", "minimum": 30, "maximum": 3600, "description": "可选：覆盖本轮流式空闲超时秒数"},
@@ -1892,13 +1948,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "agx_mcp_model",
-        "description": "在 Gemini MCP 转发通道内部列出可选模型（4 Carbon / 4 Neon / 4 Hydrogen / Helium / Auto）、热切换当前会话或全局的 MCP 模型与思考强度（auto..max）、开启/关闭持久转发态或重置远端会话上下文。",
+        "description": "在 Gemini MCP 转发通道内部列出可选模型（4 Carbon / 4 Neon / 4 Hydrogen / Helium / Auto）、热切换当前会话或全局的 MCP 模型与思考强度（auto..extra-high）、开启/关闭持久转发态或重置远端会话上下文。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "session_key": {"type": "string", "default": "default", "description": "宿主会话标识（建议传当前宿主 conversationId，以实现按会话独立绑定上下文与模型）"},
                 "model": {"type": "string", "description": "可选：要切换的 MCP 模型（carbon / neon / hydrogen / helium / auto / carbon-max / neon-xhigh 或 16 位 modeId）；省略时仅查询"},
-                "effort": {"type": "string", "description": "可选：要切换的思考强度（auto / low / medium / high / max）"},
+                "effort": {"type": "string", "description": "可选：要切换的思考强度（auto / low / medium / high / extra-high）"},
                 "feature_mode": {"type": "string", "enum": ["auto", "remy", "janus", "vesper", "chat"], "description": "可选：Agent 子模式"},
                 "relay_enabled": {"type": "boolean", "description": "可选：开启(true)或关闭(false)当前宿主会话的 Subagent 自动转发钩子"},
                 "subagent_id": {"type": "string", "description": "可选：绑定负责本会话转发的常驻轻量 Subagent conversationId 以便后续轮次零开销复用"},
@@ -1921,7 +1977,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "prior_context": {"type": "string", "description": "可选：从普通会话中途切入 MCP 转发模式时，首轮附带的此前历史对话摘要（已建连后自动忽略防重复）"},
                 "local_context": {"type": "string", "description": "可选：主 Agent 在本地工作区读取的相关代码片段、diff 或命令输出"},
                 "model": {"type": "string", "description": "可选：切换或覆盖本会话的 MCP 模型（carbon / neon / hydrogen / helium / auto）"},
-                "effort": {"type": "string", "description": "可选：切换或覆盖思考强度（auto / low / medium / high / max）"},
+                "effort": {"type": "string", "description": "可选：切换或覆盖思考强度（auto / low / medium / high / extra-high）"},
                 "feature_mode": {"type": "string", "enum": ["auto", "remy", "janus", "vesper", "chat"], "description": "可选：Agent 子模式"},
                 "persist_model": {"type": "boolean", "default": True, "description": "若传了 model/effort，是否持久保存为该 session_key 后续轮次的默认 MCP 模型"},
                 "relay_enabled": {"type": "boolean", "description": "可选：同步更新该会话的持久转发开关状态"},
@@ -1946,7 +2002,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "cwd": {"type": "string", "description": "Workspace directory (default: current directory)"},
                 "session_key": {"type": "string", "default": "default", "description": "Host session key"},
                 "model": {"type": "string", "description": "Optional model override (neon / hydrogen / helium / auto)"},
-                "effort": {"type": "string", "description": "Optional effort override (auto / low / medium / high / max)"},
+                "effort": {"type": "string", "description": "Optional effort override (auto / low / medium / high / extra-high)"},
                 "max_steps": {"type": "integer", "minimum": 1, "maximum": 40, "default": 15, "description": "Max tool-calling rounds"},
                 "all_mcps": {"type": "boolean", "default": False, "description": "Enable all MCP servers in snapgent config.json"},
                 "include_global_mcps": {"type": "boolean", "default": False, "description": "Also include ~/.gemini/config/mcp_config.json servers"},

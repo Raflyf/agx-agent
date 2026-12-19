@@ -156,7 +156,9 @@ def resolve_tier_selector_slug(tier: str, state: dict[str, Any] | None = None) -
 # 模型名末尾携带的可选思考档位后缀（仅当剥离后缀后仍是合法模型名时生效）
 EFFORT_SUFFIX_RULES: tuple[tuple[str, str], ...] = (
     ("-deep-think", "max"),
+    ("-extra-high", "max"),
     ("-xhigh", "max"),
+    ("-x-high", "max"),
     ("-max", "max"),
     ("-extended", "high"),
     ("-high", "high"),

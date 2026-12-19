@@ -962,6 +962,7 @@ def run_snapgent_loop(
         cur_resp = parent_response_id
         cur_acct = preferred_account
         model_actual = ""
+        routing_notices: list[str] = []
         total_tool_calls = 0
         modified_files: list[str] = []
         verification_checks: list[str] = []
@@ -989,6 +990,7 @@ def run_snapgent_loop(
                     "parent_request_id": cur_req,
                     "parent_response_id": cur_resp,
                     "model_actual": model_actual,
+                    "routing_notices": list(routing_notices),
                     "steps": step - 1,
                     "tool_calls": total_tool_calls,
                     "modified_files": modified_files,
@@ -1019,6 +1021,10 @@ def run_snapgent_loop(
                 cancel_event=cancel_event,
             )
             summary = res.get("summary") or {}
+            for notice in ((res.get("meta") or {}).get("routing_notices") or []):
+                notice_txt = str(notice).strip()
+                if notice_txt and notice_txt not in routing_notices:
+                    routing_notices.append(notice_txt)
             if summary.get("conversationId"):
                 cur_conv = str(summary["conversationId"])
             if summary.get("requestId"):
@@ -1043,6 +1049,7 @@ def run_snapgent_loop(
                     "parent_response_id": cur_resp,
                     "account_name": cur_acct,
                     "model_actual": model_actual,
+                    "routing_notices": list(routing_notices),
                     "steps": step,
                     "tool_calls": total_tool_calls,
                     "modified_files": modified_files,
@@ -1072,6 +1079,7 @@ def run_snapgent_loop(
                     "parent_response_id": cur_resp,
                     "account_name": cur_acct,
                     "model_actual": model_actual,
+                    "routing_notices": list(routing_notices),
                     "steps": step,
                     "tool_calls": total_tool_calls,
                     "modified_files": modified_files,
@@ -1179,6 +1187,7 @@ def run_snapgent_loop(
             "parent_response_id": cur_resp,
             "account_name": cur_acct,
             "model_actual": model_actual,
+            "routing_notices": list(routing_notices),
             "steps": max_steps,
             "tool_calls": total_tool_calls,
             "modified_files": modified_files,

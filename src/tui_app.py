@@ -60,7 +60,7 @@ TUI_SLASH_COMMANDS: tuple[tuple[str, str], ...] = (
     ("/help", "查看全屏 TUI 命令与快捷键说明"),
     ("/model", "查看或热切模型（如 /model carbon / neon / hydrogen / helium）"),
     ("/m", "/model 的简写"),
-    ("/effort", "查看或热切思考强度（auto/low/medium/high/max）"),
+    ("/effort", "查看或热切思考强度（auto/low/medium/high/extra-high）"),
     ("/e", "/effort 的简写"),
     ("/think", "切换思考显示并立即重绘（expanded/compact/off）"),
     ("/thinking", "/think 的别名"),
@@ -1448,11 +1448,12 @@ class GeminiTuiApp:
     def _cycle_effort(self) -> str:
         alias_norm = {
             "standard": "low",
-            "extended": "high",
-            "max": "high",
-            "xhigh": "high",
-            "deep": "high",
-            "deep-think": "high",
+            "extended": "extra-high",
+            "max": "extra-high",
+            "xhigh": "extra-high",
+            "x-high": "extra-high",
+            "deep": "extra-high",
+            "deep-think": "extra-high",
             "unspecified": "auto",
         }
         cur = alias_norm.get(self.effort.strip().lower(), self.effort.strip().lower())
@@ -2811,6 +2812,11 @@ class GeminiTuiApp:
                     f"账号 `{ev_payload.get('from')}` 遇到 {ev_payload.get('reason')}，已自动切换至 `{ev_payload.get('to')}` 重试…"
                 )
                 loop.call_soon_threadsafe(self.flash, msg, 5.0)
+            elif ev_name == "meta" and isinstance(ev_payload, dict) and loop.is_running():
+                notices = [str(n).strip() for n in (ev_payload.get("routing_notices") or []) if str(n).strip()]
+                if notices:
+                    loop.call_soon_threadsafe(self.flash, "⚠ " + " | ".join(notices), 6.0)
+                    loop.call_soon_threadsafe(self.add_notice, "模型自动切换", notices, "warn")
 
         def _worker() -> dict[str, Any]:
             res = ga.stream_gemini_turn_pooled(
@@ -3189,7 +3195,7 @@ class GeminiTuiApp:
                 [
                     "/m, /model [代号]        热切模型（如 /m carbon / neon / hydrogen / helium / pro）",
                     "/account [名称|list|auto] 查看多账号池或切换当前 TUI 绑定账号槽位",
-                    "/e, /effort [档位]       切换思考强度（auto / low / medium / high / max）",
+                    "/e, /effort [档位]       切换思考强度（auto / low / medium / high / extra-high）",
                     "/think [模式]            切换思考展示并重绘（expanded / compact / off）",
                     "/md [auto|plain|raw]     切换去 Markdown 清洗模式",
                     "/mode [http|webchannel]  切换上游 BG3 通道",
@@ -3386,12 +3392,13 @@ class GeminiTuiApp:
                 self.add_notice("模型切换", lines, level="info")
                 return True
             try:
-                cat_enum, _, mid = ga.resolve_model_spec(arg, "", eff_st)
+                notices: list[str] = []
+                cat_enum, _, mid = ga.resolve_model_spec(arg, "", eff_st, notices=notices)
                 self.model = arg
                 self.mode_id = ""
                 disp = ga.format_model_display(cat_enum, mid, eff_st)
                 self.flash(f"已切换模型 -> {disp}")
-                self.add_notice("模型已切换", [f"当前模型: {disp} (effort={self.effort})"], level="ok")
+                self.add_notice("模型已切换", [f"当前模型: {disp} (effort={self.effort})", *notices], level="ok")
             except ValueError as exc:
                 self.add_notice("切换模型失败", [str(exc)], level="error")
             return True
@@ -4052,6 +4059,12 @@ def run_tui(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+
+    if slot.is_legacy_root:
+        state, models_changed = ga.maybe_auto_refresh_models(state, cookie_str)
+        if models_changed:
+            refreshed_lbl = ", ".join(state.get("_relay_assets_refreshed") or [])
+            print(pal.ok(f"检测到模型列表更新，已自动刷新下拉命令: {refreshed_lbl or i18n.tr('(尚未检测到已安装的宿主命令)')}"), flush=True)
 
     tui = GeminiTuiApp(args, state, cookie_str)
     return asyncio.run(tui.run_async())

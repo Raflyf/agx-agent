@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -18,6 +20,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 import agx_cli as ga  # noqa: E402
+import mcp_relay_agent as mra  # noqa: E402
 import mcp_server as ms  # noqa: E402
 import snapgent_bridge as sb  # noqa: E402
 import swarm_manager as sm  # noqa: E402
@@ -451,6 +454,72 @@ class SwarmCoordinatorTests(_SwarmTestBase):
             with self.assertRaises(RuntimeError):
                 ms._tool_swarm_orchestrate({"prompt": "Audit repo", "session_key": "sess_hostmode"})
 
+    def _run_hook(self, payload: dict) -> dict:
+        env = os.environ.copy()
+        env["AGX_HOME"] = str(self.base_dir)
+        proc = subprocess.run(
+            [sys.executable, "-c", mra._PRE_INVOCATION_SCRIPT],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=20,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout.strip() or "{}")
+
+    def test_natural_language_swarm_injects_guidance_even_when_relay_off(self) -> None:
+        relays = self.base_dir / "mcp_relays"
+        relays.mkdir(parents=True, exist_ok=True)
+        (relays / "convabc.json").write_text(
+            json.dumps({"relay_enabled": False, "swarm_orchestrator": "host"}),
+            encoding="utf-8",
+        )
+        out = self._run_hook(
+            {
+                "conversationId": "convAbc",
+                "invocationNum": 0,
+                "lastUserInput": "pakai swarm di gemini web dengan orkestrator host: audit repo ini",
+            }
+        )
+        msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("[Gemini Web Swarm Mode]", msg)
+        self.assertIn("current_orchestrator=host", msg)
+        self.assertIn("NO slash command", msg)
+        self.assertIn("agx_swarm_mode", msg)
+        self.assertIn("agx_swarm(action='add'", msg)
+        self.assertIn("agx_swarm_orchestrate", msg)
+        self.assertIn("convabc", msg)
+
+        claude_out = self._run_hook(
+            {
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "sessNL",
+                "prompt": "gunakan swarm, orkestrator gemini web: fix failing tests",
+            }
+        )
+        cmsg = claude_out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("[Gemini Web Swarm Mode]", cmsg)
+        self.assertIn("current_orchestrator=gemini_web", cmsg)
+        self.assertIn("agx_swarm_orchestrate", cmsg)
+
+        # Plain chat with relay off stays untouched.
+        self.assertEqual(
+            self._run_hook({"conversationId": "convAbc", "invocationNum": 0, "lastUserInput": "halo, apa kabar?"}),
+            {},
+        )
+
+    def test_opencode_plugin_and_commands_carry_natural_language_swarm_rule(self) -> None:
+        plugin = mra._OPENCODE_RELAY_PLUGIN_TS
+        self.assertIn("MARKER_SWARM", plugin)
+        self.assertIn("wantsSwarm", plugin)
+        self.assertIn("NO slash command is needed", plugin)
+        cmd_md = mra._build_opencode_one_click_cmd_md(
+            {"slug": "neon", "model_arg": "neon", "effort": "high", "menu_label": "Neon", "short_desc": "desc"}
+        )
+        self.assertIn("natural-language swarm requests need NO slash command", cmd_md)
+        self.assertIn("agx_swarm_mode", cmd_md)
+
 
 class SwarmWiringTests(_SwarmTestBase):
     def test_mcp_tools_registered_and_handlers_present(self) -> None:
@@ -491,6 +560,85 @@ class SwarmWiringTests(_SwarmTestBase):
         self.assertEqual(args.swarm_id, "sw_test1234")
         self.assertEqual(args.worker_token, "tok123")
         self.assertTrue(callable(args.func))
+
+    def test_swarm_slash_commands_generated_for_all_harnesses(self) -> None:
+        t = self.base_dir
+        host_name = "gemini-web-neon-swarm-host-orchestrator"
+        web_name = "gemini-web-neon-swarm-gemini-web-orchestrator"
+
+        mra.install_claude_code_agents(
+            claude_home=t / "claude",
+            claude_json_path=t / "claude.json",
+            claude_settings_path=t / "claude-settings.json",
+            merge_mcp=False,
+            state=_STATE,
+        )
+        claude_host = (t / "claude" / "commands" / f"{host_name}.md").read_text(encoding="utf-8")
+        claude_web = (t / "claude" / "commands" / f"{web_name}.md").read_text(encoding="utf-8")
+        self.assertIn(mra.SWARM_CMD_MARKER, claude_host)
+        self.assertIn('agx_swarm_mode(session_key=<session_key>, mode="host")', claude_host)
+        self.assertIn("relay_enabled=false", claude_host)
+        self.assertIn('agx_swarm_mode(session_key=<session_key>, mode="gemini_web")', claude_web)
+        self.assertIn("relay_enabled=true", claude_web)
+        self.assertIn("agx_swarm_orchestrate", claude_web)
+
+        mra.install_opencode_relay(opencode_dir=t / "opencode", state=_STATE)
+        self.assertTrue((t / "opencode" / "commands" / f"{host_name}.md").is_file())
+        self.assertTrue((t / "opencode" / "commands" / "gemini-web-swarm-host-orchestrator.md").is_file())
+
+        mra.install_cursor_relay(cursor_dir=t / "cursor", state=_STATE)
+        self.assertTrue((t / "cursor" / "commands" / f"{web_name}.md").is_file())
+
+        mra.install_codex_relay(codex_dir=t / "codex", state=_STATE)
+        self.assertTrue((t / "codex" / "prompts" / f"{host_name}.md").is_file())
+
+        mra.install_gemini_cli_relay(gemini_dir=t / "gemini", state=_STATE)
+        gm_toml = (t / "gemini" / "commands" / f"{host_name}.toml").read_text(encoding="utf-8")
+        self.assertIn(mra.SWARM_CMD_MARKER, gm_toml)
+        self.assertIn('mode=\\"host\\"', gm_toml)
+        self.assertIn("prompt =", gm_toml)
+
+        mra.install_windsurf_relay(windsurf_dir=t / "windsurf", state=_STATE)
+        self.assertTrue((t / "windsurf" / "workflows" / f"{host_name}.md").is_file())
+
+        mra.install_roo_relay(roo_dir=t / "roo", state=_STATE)
+        self.assertTrue((t / "roo" / "commands" / f"{web_name}.md").is_file())
+        self.assertIn("agx", json.loads((t / "roo" / "mcp_settings.json").read_text(encoding="utf-8"))["mcpServers"])
+
+        plugin = mra.materialize_antigravity_plugin(t / "plugin", state=_STATE)
+        agy_host = (plugin / "skills" / host_name / "SKILL.md").read_text(encoding="utf-8")
+        agy_web = (plugin / "skills" / web_name / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn(f"name: {host_name}", agy_host)
+        self.assertIn('mode="host"', agy_host)
+        self.assertIn('mode="gemini_web"', agy_web)
+        self.assertIn("agx_swarm_orchestrate", agy_web)
+
+    def test_swarm_slash_commands_do_not_clobber_user_files_or_leave_stale(self) -> None:
+        t = self.base_dir
+        claude_cmds = t / "claude" / "commands"
+        claude_cmds.mkdir(parents=True, exist_ok=True)
+        custom = claude_cmds / "gemini-web-neon-swarm-host-orchestrator.md"
+        custom.write_text("---\ndescription: my custom command\n---\nUSER OWN\n", encoding="utf-8")
+        mra.install_claude_code_agents(
+            claude_home=t / "claude",
+            claude_json_path=t / "claude.json",
+            claude_settings_path=t / "claude-settings.json",
+            merge_mcp=False,
+            state=_STATE,
+            refresh_assets_only=True,
+        )
+        self.assertIn("USER OWN", custom.read_text(encoding="utf-8"))
+
+        # OpenCode/Cursor/Codex prune keeps generated swarm commands, deletes stale generated ones, leaves user files.
+        oc_cmds = t / "opencode" / "commands"
+        oc_cmds.mkdir(parents=True, exist_ok=True)
+        (oc_cmds / "gemini-web-neon-swarm-host-orchestrator.md").write_text("---\ndescription: mine\n---\nUSER OWN\n", encoding="utf-8")
+        (oc_cmds / "gemini-web-stale-model.md").write_text("Call agx_mcp_model here\n", encoding="utf-8")
+        mra.install_opencode_relay(opencode_dir=t / "opencode", state=_STATE)
+        self.assertIn("USER OWN", (oc_cmds / "gemini-web-neon-swarm-host-orchestrator.md").read_text(encoding="utf-8"))
+        self.assertFalse((oc_cmds / "gemini-web-stale-model.md").exists())
+        self.assertTrue((oc_cmds / "gemini-web-neon-swarm-gemini-web-orchestrator.md").is_file())
+        self.assertIn(mra.SWARM_CMD_MARKER, (oc_cmds / "gemini-web-neon-swarm-gemini-web-orchestrator.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -222,6 +222,10 @@ class TestSnapgentBridge(unittest.TestCase):
             self.assertIn("ordinary light casual conversation/chit-chat", cursor_rule)
             self.assertIn("Orchestrator Verification & Triage", cursor_rule)
             self.assertNotIn("Fast Host Path", cursor_rule)
+            cursor_swarm = (t / "cursor" / "commands" / "gemini-web-neon-swarm-host-orchestrator.md").read_text(encoding="utf-8")
+            self.assertIn(mra.SWARM_CMD_MARKER, cursor_swarm)
+            self.assertIn("agx_swarm_mode", cursor_swarm)
+            self.assertIn("mode=\"host\"", cursor_swarm)
             self.assertIn("agx", json.loads((t / "cursor" / "mcp.json").read_text(encoding="utf-8"))["mcpServers"])
 
             mra.install_codex_relay(codex_dir=t / "codex", state=fake_state)
@@ -230,15 +234,25 @@ class TestSnapgentBridge(unittest.TestCase):
             self.assertIn("Host Direct Exception (Narrow)", codex_neon)
             self.assertIn("ordinary light casual conversation/chit-chat", codex_neon)
             self.assertNotIn("Fast Host Path", codex_neon)
+            codex_swarm = (t / "codex" / "prompts" / "gemini-web-neon-swarm-gemini-web-orchestrator.md").read_text(encoding="utf-8")
+            self.assertIn(mra.SWARM_CMD_MARKER, codex_swarm)
+            self.assertIn("agx_swarm_orchestrate", codex_swarm)
             self.assertIn("[mcp_servers.agx]", (t / "codex" / "config.toml").read_text(encoding="utf-8"))
 
             gm_files = mra.install_gemini_cli_relay(gemini_dir=t / "gemini")
-            self.assertEqual(len(gm_files), 1)
+            self.assertGreaterEqual(len(gm_files), 2)
             self.assertIn("agx", json.loads((t / "gemini" / "settings.json").read_text(encoding="utf-8"))["mcpServers"])
+            gm_swarm = (t / "gemini" / "commands" / "gemini-web-neon-swarm-host-orchestrator.toml").read_text(encoding="utf-8")
+            self.assertIn(mra.SWARM_CMD_MARKER, gm_swarm)
+            self.assertIn("agx_swarm_mode", gm_swarm)
+            self.assertIn("prompt =", gm_swarm)
 
             ws_files = mra.install_windsurf_relay(windsurf_dir=t / "windsurf")
-            self.assertEqual(len(ws_files), 1)
+            self.assertGreaterEqual(len(ws_files), 2)
             self.assertIn("agx", json.loads((t / "windsurf" / "mcp_config.json").read_text(encoding="utf-8"))["mcpServers"])
+            ws_swarm = (t / "windsurf" / "workflows" / "gemini-web-neon-swarm-host-orchestrator.md").read_text(encoding="utf-8")
+            self.assertIn(mra.SWARM_CMD_MARKER, ws_swarm)
+            self.assertIn("agx_swarm_mode", ws_swarm)
 
 
 

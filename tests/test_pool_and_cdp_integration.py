@@ -821,11 +821,14 @@ class CliCdpTuiMcpIntegrationTests(_IsolatedAgxHomeTestCase):
             c_cmds = fake_home / ".claude" / "commands"
             c_cmds.mkdir(parents=True, exist_ok=True)
             (c_cmds / "gemini-web.md").write_text("# old picker\n", encoding="utf-8")
-            (c_cmds / "gemini-web-stale-model.md").write_text("# stale\n", encoding="utf-8")
+            (c_cmds / "gemini-web-stale-model.md").write_text("# stale\nCall agx_mcp_model here\n", encoding="utf-8")
+            (c_cmds / "gemini-web-user-handwritten.md").write_text("# my own command\n", encoding="utf-8")
 
             self.assertEqual(mra.refresh_installed_relay_assets(state), ["Claude Code"])
             self.assertFalse((c_cmds / "gemini-web-stale-model.md").exists())
+            self.assertTrue((c_cmds / "gemini-web-user-handwritten.md").is_file())
             self.assertTrue((c_cmds / "gemini-web-neon.md").is_file())
+            self.assertTrue((c_cmds / "gemini-web-neon-swarm-host-orchestrator.md").is_file())
             effort_cmd = (c_cmds / "gemini-web-effort.md").read_text(encoding="utf-8")
             self.assertIn("auto/low/medium/high", effort_cmd)
             self.assertNotIn("extra-high", effort_cmd)
@@ -863,6 +866,50 @@ class CliCdpTuiMcpIntegrationTests(_IsolatedAgxHomeTestCase):
             self.assertIn("swarm mode", plugin.lower())
             self.assertIn("agx_swarm_mode", cmd)
             self.assertIn("gemini_web", cmd)
+
+    def test_refresh_installed_relay_assets_updates_cursor_codex_gemini_and_roo(self) -> None:
+        state = _pro_state(email="refresh-more@example.com", gaia_id="6062")
+        fake_home = self.base_dir / "fakehome_more"
+        fake_home.mkdir(parents=True, exist_ok=True)
+        xdg_root = self.base_dir / "xdg_more"
+        codex_home = self.base_dir / "codexhome_more"
+        for d in (
+            fake_home / ".cursor" / "commands",
+            codex_home / "prompts",
+            fake_home / ".gemini" / "commands",
+            fake_home / ".roo" / "commands",
+        ):
+            d.mkdir(parents=True, exist_ok=True)
+        (fake_home / ".cursor" / "commands" / "gemini-web-auto.md").write_text("# old\nagx_mcp_model\n", encoding="utf-8")
+        (codex_home / "prompts" / "gemini-web-auto.md").write_text("# old\nagx_mcp_model\n", encoding="utf-8")
+        (fake_home / ".gemini" / "settings.json").write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
+        (fake_home / ".gemini" / "commands" / "gemini-web-old-swarm.toml").write_text("# agx-swarm-command\ndescription = \"old\"\nprompt = \"old\"\n", encoding="utf-8")
+        (fake_home / ".roo" / "commands" / "gemini-web-old-swarm.md").write_text("# old\nagx_swarm_mode\n", encoding="utf-8")
+        (fake_home / ".roo" / "mcp_settings.json").write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
+        with (
+            mock.patch.object(mra.Path, "home", return_value=fake_home),
+            mock.patch.dict(
+                "os.environ",
+                {"XDG_CONFIG_HOME": str(xdg_root), "CODEX_HOME": str(codex_home)},
+                clear=False,
+            ),
+        ):
+            updated = mra.refresh_installed_relay_assets(state)
+        self.assertIn("Cursor", updated)
+        self.assertIn("Codex CLI", updated)
+        self.assertIn("Gemini CLI", updated)
+        self.assertIn("Roo Code", updated)
+        self.assertTrue((fake_home / ".cursor" / "commands" / "gemini-web-neon-swarm-host-orchestrator.md").is_file())
+        self.assertTrue((codex_home / "prompts" / "gemini-web-neon-swarm-gemini-web-orchestrator.md").is_file())
+        self.assertIn(
+            "agx_swarm_mode",
+            (fake_home / ".gemini" / "commands" / "gemini-web-neon-swarm-host-orchestrator.toml").read_text(encoding="utf-8"),
+        )
+        self.assertIn(
+            "agx_swarm_mode",
+            (fake_home / ".roo" / "commands" / "gemini-web-neon-swarm-host-orchestrator.md").read_text(encoding="utf-8"),
+        )
+        self.assertIn("agx", json.loads((fake_home / ".roo" / "mcp_settings.json").read_text(encoding="utf-8"))["mcpServers"])
 
     def test_cli_version_flag_and_posix_zombie_pid_detection(self) -> None:
         # 1) `agx --version` and `agx -V` route through `ga.main(...)` cleanly and exit 0

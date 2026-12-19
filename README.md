@@ -27,7 +27,7 @@
    - Raised `MAX_WAIT_SECONDS` from `25s` to `55s` for `agx_task_status` and added adaptive `schedule` backoff in `agx-relay` subagents (`35s` -> `55s` / `60s` sleep) to avoid rapid polling turns during long coding generations.
 
 4. **Gemini Web Swarm Mode (two selectable orchestrators: `gemini_web` default or `host`)**
-   - Antigravity `/swarm` semantics on top of the Gemini Web relay. Per-session preference is read/set via `agx_swarm_mode(session_key=..., mode="gemini_web"|"host")` (also echoed as `swarm_orchestrator` in `agx_mcp_model`).
+   - Antigravity `/swarm` semantics on top of the Gemini Web relay. Natural-language requests work with no slash command: say `pakai swarm di Gemini Web dengan orkestrator host: <task>` or `pakai swarm: <task>` and the host agent switches mode + executes the swarm itself. Per-session preference is read/set via `agx_swarm_mode(session_key=..., mode="gemini_web"|"host")` (also echoed as `swarm_orchestrator` in `agx_mcp_model`).
    - `gemini_web` (default, **thin host**): the host only forwards the task via `agx_swarm_orchestrate` and later verifies the final result on disk/runtime; **Gemini Web itself becomes the orchestrator** — it plans the split, summons multiple independent Gemini Web workers (each with its own remote conversation and local workspace/MCP tools), monitors the shared board, and verifies worker output before returning one report.
    - `host`: the host itself orchestrates directly through `agx_swarm` / `agx_swarm_post` / `agx_swarm_read_board` / `agx_swarm_wait`; Gemini Web workers only execute the slices.
    - Workers coordinate through `swarm_coord` tools (`add` / `post` / `read_board` / `wait` / `model` / `kill` / `cancel`) and a shared append-only board with `@name` / `@all` mention wakeups. Waiting workers cost nothing until named, agent-to-agent collaboration uses `swarm__post_message` / `swarm__read_board` / `swarm__list_agents`, and every worker round is bounded (`max_rounds`, `max_steps`) with a thread-pool cap (`max_concurrency`, default 3, max 8). `kill` is permanent; `cancel` stops the detached worker and all members.
@@ -89,7 +89,12 @@ Useful flags:
 
 ### 3. Gemini Web Swarm Mode (`agx_swarm_mode` + `agx_swarm_orchestrate`)
 
-Swarm mode offers two orchestrator choices per session (default `gemini_web`); inspect or switch any time:
+**Natural language works directly — no slash command or special syntax needed.** Just mention `swarm` (and optionally the orchestrator) in a normal request, and the host agent will switch the mode itself and run the swarm in the same turn, even when relay routing is off:
+
+- `pakai swarm di Gemini Web dengan orkestrator host: <task>` -> host sets `mode="host"` and orchestrates directly via `agx_swarm` / `agx_swarm_post` / `agx_swarm_read_board` / `agx_swarm_wait`.
+- `pakai swarm, orkestrator Gemini Web: <task>` or just `pakai swarm: <task>` -> host sets/keeps `mode="gemini_web"` and forwards via `agx_swarm_orchestrate`.
+
+Swarm mode offers two orchestrator choices per session (default `gemini_web`); inspect or switch manually any time (optional):
 
 ```text
 agx_swarm_mode(session_key="<host session>")                          # query current mode
@@ -128,7 +133,7 @@ swarm_coord__cancel()                                             # stop swarm +
 
 ## Multi-Harness Integration (`agx mcp-agent install`)
 
-Generate account-tailored `/gemini-web*` slash commands, lightweight `flash_lite` / `haiku` subagents, sticky multi-turn relay hooks/plugins, and MCP registrations automatically across all detected harnesses (Antigravity, Claude Code, OpenCode, Codex CLI, Cursor, Gemini CLI, Windsurf):
+Generate account-tailored `/gemini-web*` slash commands, lightweight `flash_lite` / `haiku` subagents, sticky multi-turn relay hooks/plugins, and MCP registrations automatically across all detected harnesses (Antigravity, Claude Code, OpenCode, Codex CLI, Cursor, Gemini CLI, Windsurf, Roo Code):
 
 ```bash
 agx mcp-agent install
@@ -138,6 +143,11 @@ agx mcp-agent install
 - `/gemini-web-effort`: Manual thinking effort picker (`auto` / `low` / `medium` / `high`).
 - `/gemini-web-neon <task>` / `/gemini-web-helium <task>` / `/gemini-web-hydrogen <task>`: Enables Gemini Web-first sticky relay (`Gemini Web-First Routing`) to conserve host quota: all substantive prompts (Q&amp;A, code/UI edits, commands, analysis, audits, refactoring, builds, and debugging) default to Gemini Web via `agx_snapgent_run` / `agx_relay_chat` with post-write verification &amp; Host Orchestrator Triage until `/gemini-web-off`, while host direct execution is narrowed to truly trivial micro-actions (tiny typo/one-word tweak, status/ping), ordinary light casual conversation/chit-chat, relay-management commands, or explicit host requests; relayed output is always verified on the host before reporting completion.
 - `/gemini-web-off`: Disable relay forwarding and return directly to the host model.
+- **Swarm slash commands** (installed across Antigravity, Claude Code, OpenCode, Codex CLI, Cursor, Gemini CLI, Windsurf, and Roo Code; one per available model + `auto`, plus dynamic no-model variants):
+  - `/gemini-web-<model>-swarm-host-orchestrator [task]` — sets the session's worker model/effort, writes `agx_swarm_mode(mode="host")`, and lets the host orchestrate workers directly (`agx_swarm*`); workers execute on Gemini Web.
+  - `/gemini-web-<model>-swarm-gemini-web-orchestrator [task]` — sets the session's worker model/effort, writes `agx_swarm_mode(mode="gemini_web")`, and forwards via `agx_swarm_orchestrate`; Gemini Web plans/summons/monitors/verifies workers while the host stays thin.
+  - `/gemini-web-swarm-host-orchestrator` / `/gemini-web-swarm-gemini-web-orchestrator` — same switches using the current session model.
+  - Command names are disjoint from existing `/gemini-web*` commands; generated files carry an `agx-swarm-command` marker and installers never overwrite an unrelated user-authored file with the same name.
 - **Visible downgrade notices:** when a requested model is unavailable on the current account, CLI/TUI/MCP results report both the requested and substituted model; the local gateway exposes the same notice via `X-Agx-Routing-Notices`.
 - **Automatic model catalog refresh:** cached `available_models` are refreshed on a TTL (default `1800s`, override with `AGX_MODEL_REFRESH_TTL_SEC`); Auto/Flash-Lite-only caches retry on a short interval (`AGX_MODEL_INCOMPLETE_RETRY_SEC`, default `60s`), and an explicit request for a missing model forces one live `otAQ7b` refresh (cooldown `AGX_MODEL_MISS_REFRESH_COOLDOWN_SEC`, default `60s`) before any downgrade notice. When model names/IDs change, already-installed `/gemini-web*` menus are regenerated automatically without rerunning `agx mcp-agent install`.
 - **Auto-start / auto-stop gateway:** When any harness starts `agx mcp-serve`, the local Tri-Protocol Gateway starts automatically via PID leases and exits automatically once all connected harnesses close or are terminated.

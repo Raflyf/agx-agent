@@ -99,6 +99,14 @@ from pathlib import Path
 
 _SAFE_KEY_RE = re.compile(r"^[a-zA-Z0-9_-]{1,80}$")
 _SLASH_PREFIXES = ("/gemini-web", "/gemini-mcp")
+_SWARM_WORD_RE = re.compile(r"(?:^|[^a-zA-Z])swarm(?:[^a-zA-Z]|$)", re.IGNORECASE)
+_ORCH_RE = re.compile(r"orkestrat|orchestrat", re.IGNORECASE)
+_HOST_CTX_RE = re.compile(r"(?:^|[^a-zA-Z])(?:host|gemini|web|worker|agen|agent)(?:[^a-zA-Z]|$)", re.IGNORECASE)
+
+
+def _wants_swarm(text: str) -> bool:
+    t = str(text or "")
+    return bool(_SWARM_WORD_RE.search(t)) or (bool(_ORCH_RE.search(t)) and bool(_HOST_CTX_RE.search(t)))
 
 
 def _normalize_key(raw: str) -> str:
@@ -178,7 +186,8 @@ def main() -> int:
             pass
 
     relay_active = bool(relay_doc.get("relay_enabled"))
-    if not relay_active and not is_slash_cmd:
+    swarm_intent = _wants_swarm(last_input)
+    if not relay_active and not is_slash_cmd and not swarm_intent:
         sys.stdout.write("{}\\n")
         return 0
 
@@ -190,6 +199,16 @@ def main() -> int:
             f"effort={relay_doc.get('effort') or 'auto-best'} | remote_conv={relay_doc.get('conversation_id') or 'new'} | "
             f"subagent_id={sub_id!r}. "
             f"Use `session_key={safe_key!r}` when calling `agx_mcp_model` (for quick model/on/off toggle) or delegating to `gemini-web` subagent."
+        )
+    elif not relay_active:
+        cur_mode = str(relay_doc.get("swarm_orchestrator") or "gemini_web")
+        msg = (
+            f"[Gemini Web Swarm Mode] host_session_key={safe_key!r} | relay_enabled=False | current_orchestrator={cur_mode}. "
+            "User requested a Gemini Web swarm in natural language — NO slash command is needed; act immediately in this turn and never tell the user to run /gemini-web or switch mode manually. "
+            "Workers run on Gemini Web regardless of relay_enabled. Parse the orchestrator from the user's words and call agx_swarm_mode yourself if switching: "
+            f"(1) host/local/laptop/sini as orchestrator -> call `agx_swarm_mode(session_key={safe_key!r}, mode='host')`, then plan slices and call `agx_swarm(action='add', session_key={safe_key!r}, name=..., brief=..., tasks=[...])`, `agx_swarm_post`, `agx_swarm_read_board`, `agx_swarm_wait` to summon/coordinate/monitor workers, then verify the final disk/runtime result. "
+            f"(2) Gemini Web as orchestrator -> call `agx_swarm_mode(session_key={safe_key!r}, mode='gemini_web')`, then `agx_swarm_orchestrate(prompt=<task + minimal context>, cwd=<workspace>, session_key={safe_key!r}, wait_seconds=35)` and poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal, then verify the report on disk/runtime. "
+            "If the user did not name an orchestrator, keep current_orchestrator above; if they named it, override it. Always pass the real session_key."
         )
     elif is_claude_hook:
         mdl = str(relay_doc.get("model") or "auto-best")
@@ -204,7 +223,7 @@ def main() -> int:
             f"2) Gather only minimal local file/diff context if needed, then delegate to Haiku subagent `gemini-web` passing `host_session_key={safe_key}` and the user's message. "
             f"3) Orchestrator Verification & Triage: inspect `verified_after_write` / `checks` and verify modified files against disk/runtime; fix minor localized issues on host and re-verify, or escalate complex bugs to Web `4 Neon` (`model='neon', effort='high'`). Output with `✦ Gemini Web · {mdl_disp} ({eff})`. "
             "B) HOST DIRECT EXCEPTION (NARROW): handle directly on host ONLY for truly trivial micro-actions (tiny typo/one-word tweak, simple status/ping), ordinary light casual conversation/chit-chat, relay-management slash commands, or when user explicitly asks to answer on host; end with `✦ Host Direct (fast path)`. "
-            "C) SWARM MODE (two orchestrator options per session; default `gemini_web`, query/switch with `agx_swarm_mode(session_key=..., mode='gemini_web'|'host')` or honor explicit user choice): (1) `gemini_web` — host is thin: forward via `agx_swarm_orchestrate(prompt=<task + minimal context>, cwd=<workspace>, session_key=..., wait_seconds=35)`, poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal; Gemini Web plans/summons workers (`swarm_coord` add/post/read_board/wait/model/kill/cancel), monitors, verifies, returns report; host then verifies disk/runtime. (2) `host` — host plans and monitors directly via `agx_swarm(action='add', ...)`, `agx_swarm_post`, `agx_swarm_read_board`, `agx_swarm_wait`, then verifies; Gemini Web workers only execute."
+            "C) SWARM MODE — natural-language swarm requests need NO slash command: when the user mentions swarm/parallel workers (`swarm`, `orkestrator`, etc.), act immediately without asking them to run a command; parse their requested orchestrator yourself (`host`/lokal/laptop/sini -> host orchestrates; `gemini_web` -> Gemini Web orchestrates; unspecified -> keep current mode), call `agx_swarm_mode(session_key=..., mode='gemini_web'|'host')` yourself only when switching, and execute this turn (workers run on Gemini Web even when relay_enabled=false). Two orchestrator options per session (default `gemini_web`): (1) `gemini_web` — host is thin: forward via `agx_swarm_orchestrate(prompt=<task + minimal context>, cwd=<workspace>, session_key=..., wait_seconds=35)`, poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal; Gemini Web plans/summons workers (`swarm_coord` add/post/read_board/wait/model/kill/cancel), monitors, verifies, returns report; host then verifies disk/runtime. (2) `host` — host plans and monitors directly via `agx_swarm(action='add', ...)`, `agx_swarm_post`, `agx_swarm_read_board`, `agx_swarm_wait`, then verifies; Gemini Web workers only execute."
         )
     else:
         mdl = str(relay_doc.get("model") or "auto-best")
@@ -227,7 +246,7 @@ def main() -> int:
             "3) Wait for the subagent's single reply (do not poll) and run Orchestrator Verification & Triage on disk/runtime before reporting done: check `verified_after_write=True` / `checks`, inspect `git status`, and run syntax/test/HTTP checks on modified files; fix minor/localized bugs on host and re-verify, or escalate complex logic/multi-file bugs to Web `4 Neon` (`model='neon', effort='high'`) via `gemini-web`. Present the verified answer with `✦ Gemini Web · "
             f"{mdl_disp} ({eff})`. "
             "B) HOST DIRECT EXCEPTION (NARROW): handle directly on host ONLY for truly trivial micro-actions (tiny typo/one-word tweak, simple status/ping), ordinary light casual conversation/chit-chat, relay-management commands, or when user explicitly asks to answer on host; finish with `✦ Host Direct (fast path)`. "
-            "C) SWARM MODE (two orchestrator options per session; default `gemini_web`, query/switch with `agx_swarm_mode(session_key=..., mode='gemini_web'|'host')` or honor explicit user choice): (1) `gemini_web` — host is thin: forward via `agx_swarm_orchestrate(prompt=<task + minimal context>, cwd=<workspace>, session_key=..., wait_seconds=35)`, poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal; Gemini Web plans/summons workers (`swarm_coord` add/post/read_board/wait/model/kill/cancel), monitors, verifies, returns report; host then verifies disk/runtime. (2) `host` — host plans and monitors directly via `agx_swarm(action='add', ...)`, `agx_swarm_post`, `agx_swarm_read_board`, `agx_swarm_wait`, then verifies; Gemini Web workers only execute."
+            "C) SWARM MODE — natural-language swarm requests need NO slash command: when the user mentions swarm/parallel workers (`swarm`, `orkestrator`, etc.), act immediately without asking them to run a command; parse their requested orchestrator yourself (`host`/lokal/laptop/sini -> host orchestrates; `gemini_web` -> Gemini Web orchestrates; unspecified -> keep current mode), call `agx_swarm_mode(session_key=..., mode='gemini_web'|'host')` yourself only when switching, and execute this turn (workers run on Gemini Web even when relay_enabled=false). Two orchestrator options per session (default `gemini_web`): (1) `gemini_web` — host is thin: forward via `agx_swarm_orchestrate(prompt=<task + minimal context>, cwd=<workspace>, session_key=..., wait_seconds=35)`, poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal; Gemini Web plans/summons workers (`swarm_coord` add/post/read_board/wait/model/kill/cancel), monitors, verifies, returns report; host then verifies disk/runtime. (2) `host` — host plans and monitors directly via `agx_swarm(action='add', ...)`, `agx_swarm_post`, `agx_swarm_read_board`, `agx_swarm_wait`, then verifies; Gemini Web workers only execute."
         )
 
     if is_claude_hook:
@@ -360,6 +379,252 @@ def build_account_relay_presets(state: dict[str, Any] | None = None) -> list[dic
             },
         ]
     return presets
+
+
+SWARM_CMD_MARKER = "agx-swarm-command"
+SWARM_SLASH_VARIANTS: tuple[dict[str, str], ...] = (
+    {"mode": "host", "suffix": "swarm-host-orchestrator", "title": "Host Orchestrator"},
+    {"mode": "gemini_web", "suffix": "swarm-gemini-web-orchestrator", "title": "Gemini Web Orchestrator"},
+)
+
+
+def _swarm_auto_preset() -> dict[str, str]:
+    return {
+        "slug": "auto",
+        "model_arg": "auto",
+        "effort": "high",
+        "display": "Auto",
+        "menu_label": "Gemini Web · Auto (Flash Lite)",
+        "short_desc": "Gemini Web · Auto (Flash Lite) — swarm orchestrator switch.",
+    }
+
+
+def _swarm_command_specs(presets: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """Build non-colliding swarm slash command specs: base dynamic + per-model x each orchestrator."""
+    specs: list[dict[str, Any]] = []
+    for v in SWARM_SLASH_VARIANTS:
+        specs.append(
+            {
+                "cmd": f"gemini-web-{v['suffix']}",
+                "mode": v["mode"],
+                "title": v["title"],
+                "preset": None,
+            }
+        )
+    seen: set[str] = set()
+    catalog: list[dict[str, str]] = []
+    for p in presets:
+        slug = str(p.get("slug") or "").strip()
+        if slug and slug not in seen:
+            seen.add(slug)
+            catalog.append(p)
+    if "auto" not in seen:
+        catalog.append(_swarm_auto_preset())
+    for p in catalog:
+        for v in SWARM_SLASH_VARIANTS:
+            specs.append(
+                {
+                    "cmd": f"gemini-web-{p['slug']}-{v['suffix']}",
+                    "mode": v["mode"],
+                    "title": v["title"],
+                    "preset": p,
+                }
+            )
+    return specs
+
+
+def _swarm_short_desc(spec: dict[str, Any]) -> str:
+    preset = spec.get("preset")
+    if isinstance(preset, dict) and preset.get("menu_label"):
+        menu = _sanitize_single_line(str(preset["menu_label"]))
+    else:
+        menu = "Current Gemini Web model"
+    behavior = (
+        "Host orchestrator via agx_swarm; Gemini Web workers execute"
+        if spec.get("mode") == "host"
+        else "Gemini Web orchestrator via agx_swarm_orchestrate; host stays thin"
+    )
+    return _sanitize_single_line(f"{menu} — Swarm: {behavior}")
+
+
+def _swarm_instruction_md(
+    spec: dict[str, Any],
+    *,
+    harness_label: str,
+    fallback_key: str,
+    args_hint: str,
+) -> str:
+    cmd = str(spec["cmd"])
+    mode = str(spec["mode"])
+    title = str(spec["title"])
+    preset = spec.get("preset")
+    if isinstance(preset, dict):
+        menu = _sanitize_single_line(str(preset.get("menu_label") or preset.get("menu_arg") or preset.get("model_arg") or "Gemini Web"))
+        relay_flag = "false" if mode == "host" else "true"
+        relay_note = (
+            " (relay stays off: the host orchestrates the swarm)."
+            if mode == "host"
+            else " (Gemini Web relay active: thin host forwards)."
+        )
+        model_step = (
+            f"Call MCP tool `agx_mcp_model(session_key=<session_key>, model={json.dumps(preset['model_arg'])}, "
+            f"effort={json.dumps(preset.get('effort') or 'high')}, relay_enabled={relay_flag})` "
+            f"(from MCP server `agx`) to persist this model/effort for this session{relay_note}"
+        )
+        confirm = f"Switched to {menu} — {title} active for swarm (workers run on Gemini Web)."
+    else:
+        menu = "current session model"
+        model_step = "Keep the current session model/effort (no model switch; manual effort tiers stay auto/low/medium/high)."
+        confirm = f"Swarm orchestrator set to {title} (workers use the current session model on Gemini Web)."
+    lines = [
+        f"You are running inside {harness_label}. The agx MCP server (`agx`, tools prefixed `agx_`) provides the Gemini Web swarm.",
+        "",
+        f"User invoked `/{cmd}` — configure this session for a Gemini Web swarm with **{title}** and model **{menu}**.",
+        "",
+        f"1. Determine `session_key`: use `host_session_key` from `[Gemini Web Selector Context]` (session id / Conversation ID) or your active session id; fall back to `{fallback_key}` only when none is available.",
+        f"2. {model_step}",
+        f"3. Call MCP tool `agx_swarm_mode(session_key=<session_key>, mode=\"{mode}\")` to persist the swarm orchestrator for this session.",
+        f"4. If there is no trailing task after `/{cmd}`, reply with exactly one line:",
+        f"   `{confirm}`",
+        f"5. If there is a trailing task ({args_hint}):",
+    ]
+    if mode == "host":
+        lines += [
+            "   - Do NOT call `agx_swarm_orchestrate` (it refuses while the host is orchestrator).",
+            "   - Host plans the slices and orchestrates directly; workers execute on Gemini Web:",
+            "     - Summon: `agx_swarm(action=\"add\", session_key=<session_key>, name=..., brief=..., tasks=[...] or n=...)` (single worker: `name` + `brief`; group: `tasks` or `n` creates `<name>-1..N`, group mention `@<name>`).",
+            "     - Coordinate: `agx_swarm_post(session_key=<session_key>, text=\"@<worker> ...\")` (`@all` wakes everyone; `@coordinator` reaches the orchestrator), inspect with `agx_swarm_read_board(session_key=<session_key>, since=...)`, wait with `agx_swarm_wait(session_key=<session_key>, since=..., wait_seconds=25)`.",
+            "     - Manage: `agx_swarm(action=\"model\"|\"kill\"|\"cancel\", ...)`; `kill` is permanent, `cancel` stops the whole swarm.",
+            "     - Caps: `max_rounds` default 8 (max 30), `max_steps` default 15 (max 40), `max_concurrency` default 3 (max 8); manual effort stays auto/low/medium/high.",
+            "   - When workers post `[done] @coordinator`, inspect and verify their output on disk/runtime (tests/build/checks); wake incomplete workers with `@name` follow-up before reporting the final result.",
+        ]
+    else:
+        lines += [
+            "   - Gather minimal local file/diff context if needed, then call `agx_swarm_orchestrate(prompt=<task + minimal context>, cwd=<workspace>, session_key=<session_key>, wait_seconds=35)`.",
+            "   - Poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal (`completed`, `needs_approval`, `needs_input`, `failed`, `cancelled`). If `needs_approval`, show the exact card/options and never auto-approve.",
+            "   - Gemini Web becomes the orchestrator: it plans the split, summons workers via `swarm_coord` tools (`add`/`post`/`read_board`/`wait`/`model`/`kill`/`cancel`), monitors the shared board, verifies worker output, and returns one report.",
+            "   - Verify the final result on host disk/runtime before reporting done.",
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def _build_swarm_cmd_md(
+    spec: dict[str, Any],
+    *,
+    harness_label: str,
+    fallback_key: str,
+    fmt: str = "generic",
+) -> str:
+    desc = _swarm_short_desc(spec)
+    if fmt == "claude":
+        body = _swarm_instruction_md(spec, harness_label=harness_label, fallback_key=fallback_key, args_hint="`$ARGUMENTS`")
+        return (
+            "---\n"
+            f"description: {json.dumps(desc, ensure_ascii=False)}\n"
+            'argument-hint: "[task]"\n'
+            "---\n\n"
+            f"<!-- {SWARM_CMD_MARKER} -->\n\n"
+            f"{body}"
+        )
+    if fmt == "opencode":
+        body = _swarm_instruction_md(spec, harness_label=harness_label, fallback_key=fallback_key, args_hint="`$ARGUMENTS`")
+        return (
+            "---\n"
+            f"description: {json.dumps(desc, ensure_ascii=False)}\n"
+            "---\n\n"
+            f"<!-- {SWARM_CMD_MARKER} -->\n\n"
+            f"{body}"
+        )
+    if fmt == "antigravity":
+        body = _swarm_instruction_md(
+            spec,
+            harness_label=harness_label,
+            fallback_key=fallback_key,
+            args_hint="the trailing prompt/task after the slash command",
+        )
+        return (
+            "---\n"
+            f"name: {spec['cmd']}\n"
+            "description: >-\n"
+            f"  {_sanitize_single_line(desc)}\n"
+            "---\n\n"
+            f"<!-- {SWARM_CMD_MARKER} -->\n\n"
+            f"# `/{spec['cmd']}` — {desc}\n\n"
+            f"{body}"
+        )
+    body = _swarm_instruction_md(
+        spec,
+        harness_label=harness_label,
+        fallback_key=fallback_key,
+        args_hint="the trailing task typed after the command, if any",
+    )
+    return (
+        "---\n"
+        f"description: {json.dumps(desc, ensure_ascii=False)}\n"
+        "---\n\n"
+        f"<!-- {SWARM_CMD_MARKER} -->\n\n"
+        f"{body}"
+    )
+
+
+def _build_swarm_cmd_toml(
+    spec: dict[str, Any],
+    *,
+    harness_label: str = "Gemini CLI",
+    fallback_key: str = "<workspace>-gemini",
+) -> str:
+    desc = _sanitize_single_line(_swarm_short_desc(spec))
+    body = _swarm_instruction_md(
+        spec,
+        harness_label=harness_label,
+        fallback_key=fallback_key,
+        args_hint="the trailing arguments `{{args}}`",
+    )
+    return (
+        f"# {SWARM_CMD_MARKER}\n"
+        f"description = {json.dumps(desc, ensure_ascii=False)}\n"
+        f"prompt = {json.dumps(body, ensure_ascii=False)}\n"
+    )
+
+
+AGX_MD_SIGNATURES: tuple[str, ...] = (
+    SWARM_CMD_MARKER,
+    "agx_mcp_model",
+    "agx_swarm_mode",
+    "agx_swarm_orchestrate",
+    "agx_snapgent_run",
+    "agx_relay_chat",
+    "agx_relay",
+)
+
+
+def _looks_like_agx_generated_md(path: Path) -> bool:
+    """Return True when a markdown file carries agx relay/swarm signatures (safe to clean up)."""
+    try:
+        txt = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return any(sig in txt for sig in AGX_MD_SIGNATURES)
+
+
+def _write_swarm_cmd_file(path: Path, content: str) -> bool:
+    """Write a generated swarm slash command; never overwrite an unrelated user file with the same name."""
+    if path.exists():
+        try:
+            if SWARM_CMD_MARKER not in path.read_text(encoding="utf-8", errors="ignore"):
+                return False
+        except OSError:
+            return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.write_text(content, encoding="utf-8")
+    except OSError:
+        return False
+    return True
+
+
+def _swarm_command_files(presets: list[dict[str, str]], *, builder: Any) -> list[tuple[str, str]]:
+    return [(str(spec["cmd"]), builder(spec)) for spec in _swarm_command_specs(presets)]
 
 
 def _build_subagent_body(pinned_model: str, pinned_effort: str, display_label: str) -> str:
@@ -685,7 +950,7 @@ def _build_opencode_one_click_cmd_md(preset: dict[str, str]) -> str:
         "   - Coding / file edit / command / MCP task -> call `agx_snapgent_run`:\n"
         "     `prompt=$ARGUMENTS, cwd=<workspace>, session_key=<session_key>, include_global_mcps=true, max_steps=25, wait_seconds=35`\n"
         "   - While a call returns `running`, poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal (`completed`, `needs_approval`, `needs_input`, `failed`, `cancelled`).\n"
-        "   - SWARM MODE (two orchestrator options; default gemini_web; switch via `agx_swarm_mode(session_key=<session_key>, mode=\"gemini_web\"|\"host\")` or honor explicit user choice): (1) gemini_web — host thin: forward via `agx_swarm_orchestrate(prompt=$ARGUMENTS, cwd=<workspace>, session_key=<session_key>, wait_seconds=35)` and poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal; Gemini Web plans/summons/monitors/verifies workers (`swarm_coord` add/post/read_board/wait/model/kill/cancel), returns report; host then verifies disk/runtime. (2) host — host plans and monitors directly via `agx_swarm(action=\"add\", ...)`, `agx_swarm_post`, `agx_swarm_read_board`, `agx_swarm_wait`, then verifies; Gemini Web workers only execute.\n"
+        "   - SWARM MODE — natural-language swarm requests need NO slash command: act immediately when the user mentions swarm/parallel workers, parse the requested orchestrator yourself, call `agx_swarm_mode(session_key=<session_key>, mode=\"gemini_web\"|\"host\")` yourself when switching, and execute this turn (workers run on Gemini Web even when relay_enabled=false). Two orchestrator options (default gemini_web): (1) gemini_web — host thin: forward via `agx_swarm_orchestrate(prompt=$ARGUMENTS, cwd=<workspace>, session_key=<session_key>, wait_seconds=35)` and poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal; Gemini Web plans/summons/monitors/verifies workers (`swarm_coord` add/post/read_board/wait/model/kill/cancel), returns report; host then verifies disk/runtime. (2) host — host plans and monitors directly via `agx_swarm(action=\"add\", ...)`, `agx_swarm_post`, `agx_swarm_read_board`, `agx_swarm_wait`, then verifies; Gemini Web workers only execute.\n"
         "   - If the task requires local writes or checks the relay returned, execute them on the host, then run Orchestrator Verification & Triage against disk/runtime (confirm `verified_after_write=True` / `checks` and run a syntax/test/HTTP check on modified files). If bugs or misses remain: fix small localized issues directly on the host and re-verify; for complex logic or multi-file bugs, escalate to Web `4 Neon` (`agx_snapgent_run` / `agx_relay_chat` with `model=\"neon\", effort=\"high\"`) with exact failure logs, then re-verify. Present the verified Gemini Web response verbatim.\n"
         "   - If status is `needs_approval` or `needs_input`, show the exact card/options to the user without auto-approving.\n"
     )
@@ -727,6 +992,11 @@ import { join } from "node:path"
 const SAFE_KEY_RE = /^[a-zA-Z0-9_-]{1,80}$/
 const MARKER_ACTIVE = "[Gemini Web Relay ACTIVE"
 const MARKER_CTX = "[Gemini Web Selector Context]"
+const MARKER_SWARM = "[Gemini Web Swarm Mode]"
+const SWARM_WORD_RE = /(?:^|[^a-zA-Z])swarm(?:[^a-zA-Z]|$)/i
+const ORCH_RE = /orkestrat|orchestrat/i
+const HOST_CTX_RE = /(?:^|[^a-zA-Z])(?:host|gemini|web|worker|agen|agent)(?:[^a-zA-Z]|$)/i
+const wantsSwarm = (text: string): boolean => SWARM_WORD_RE.test(text) || (ORCH_RE.test(text) && HOST_CTX_RE.test(text))
 
 const lastCmdBySession = new Map<string, string>()
 const lastTextBySession = new Map<string, string>()
@@ -798,7 +1068,16 @@ function buildInstruction(sessionID: string, providerID: string, userText: strin
     return `${MARKER_CTX} host_session_key="${safeKey}" | relay_enabled=${Boolean(doc?.relay_enabled)} | active_model=${mdl} | effort=${eff} | remote_conv=${rConv}. Always pass session_key="${safeKey}" (never "<workspace>-main") to agx_mcp_model / agx_snapgent_run / agx_relay_chat.`
   }
 
-  if (!doc?.relay_enabled) return null
+  if (!doc?.relay_enabled) {
+    if (!wantsSwarm(lowTxt)) return null
+    const curMode = String(doc?.swarm_orchestrator || "gemini_web")
+    return `${MARKER_SWARM} host_session_key="${safeKey}" | relay_enabled=false | current_orchestrator=${curMode}. ` +
+      "User requested a Gemini Web swarm in natural language — NO slash command is needed: act immediately this turn and never tell the user to run /gemini-web or switch mode manually. " +
+      "Workers run on Gemini Web regardless of relay_enabled. Parse the orchestrator from the user's words and call agx_swarm_mode yourself if switching: " +
+      `(1) host/local/laptop/sini as orchestrator -> call agx_swarm_mode(session_key="${safeKey}", mode="host"), then plan slices and call agx_swarm(action="add", session_key="${safeKey}", name=..., brief=..., tasks=[...]), agx_swarm_post, agx_swarm_read_board, agx_swarm_wait to summon/coordinate/monitor workers, then verify the final disk/runtime result. ` +
+      `(2) Gemini Web as orchestrator -> call agx_swarm_mode(session_key="${safeKey}", mode="gemini_web"), then agx_swarm_orchestrate(prompt=<task + minimal context>, cwd=<workspace>, session_key="${safeKey}", wait_seconds=35) and poll agx_task_status(task_id=..., wait_seconds=55) until terminal, then verify the report on disk/runtime. ` +
+      "If the user did not name an orchestrator, keep current_orchestrator above; always pass the real session_key."
+  }
   const mdl = String(doc.model_display || doc.model || "auto-best")
   const eff = String(doc.effort || "auto-best")
   const rConv = String(doc.conversation_id || "new")
@@ -809,7 +1088,7 @@ function buildInstruction(sessionID: string, providerID: string, userText: strin
     `  1) Forward via MCP server \`agx\` using session_key="${safeKey}". Coding/file/command/MCP task -> \`agx_snapgent_run(prompt=<task + minimal context>, cwd=<workspace>, session_key="${safeKey}", include_global_mcps=true, max_steps=25, wait_seconds=35)\`. Pure Q&A/text/analysis -> \`agx_relay_chat(prompt=<task>, session_key="${safeKey}", local_context=<optional>, wait_seconds=55)\`.\n` +
     "  2) Poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal (`completed`, `needs_approval`, `needs_input`, `failed`, `cancelled`).\n" +
     "  3) Orchestrator Verification & Triage: verify `verified_after_write=True` / `checks` and run local syntax/test/HTTP checks on modified files; fix minor localized bugs on host and re-verify, or escalate complex failures to Web `4 Neon` (`model=\"neon\", effort=\"high\"`). End with `✦ Gemini Web · " + mdl + " (" + eff + ")`.\n" +
-    "   - SWARM MODE (two orchestrator options; default gemini_web; switch via `agx_swarm_mode(session_key=\"${safeKey}\", mode=\"gemini_web\"|\"host\")` or honor explicit user choice): (1) gemini_web — forward via `agx_swarm_orchestrate(prompt=<task + minimal context>, cwd=<workspace>, session_key=\"${safeKey}\", wait_seconds=35)` and poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal; Gemini Web becomes orchestrator (`swarm_coord` add/post/read_board/wait/model/kill/cancel), monitors/verifies, returns report; host only final-verifies. (2) host — host plans/monitors directly via `agx_swarm(action=\"add\", ...)`/`agx_swarm_post`/`agx_swarm_read_board`/`agx_swarm_wait`, then verifies; workers only execute.\n" +
+    "   - SWARM MODE — natural-language swarm requests need NO slash command: act immediately when the user mentions swarm/parallel workers, parse the requested orchestrator yourself, call `agx_swarm_mode(session_key=\"${safeKey}\", mode=\"gemini_web\"|\"host\")` yourself when switching, and execute this turn (workers run on Gemini Web even when relay_enabled=false). Two orchestrator options (default gemini_web): (1) gemini_web — forward via `agx_swarm_orchestrate(prompt=<task + minimal context>, cwd=<workspace>, session_key=\"${safeKey}\", wait_seconds=35)` and poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal; Gemini Web becomes orchestrator (`swarm_coord` add/post/read_board/wait/model/kill/cancel), monitors/verifies, returns report; host only final-verifies. (2) host — host plans/monitors directly via `agx_swarm(action=\"add\", ...)`/`agx_swarm_post`/`agx_swarm_read_board`/`agx_swarm_wait`, then verifies; workers only execute.\n" +
     "- HOST DIRECT EXCEPTION (NARROW): handle directly on host ONLY for truly trivial micro-actions (tiny typo/one-word tweak, simple status/ping), ordinary light casual conversation/chit-chat, relay-management commands, or when user explicitly asks for host. End with `✦ Host Direct (fast path)`."
   )
 }
@@ -818,7 +1097,7 @@ function pushSystemBlock(systemArr: any, text: string): void {
   if (!Array.isArray(systemArr) || !text) return
   const already = systemArr.some((b: any) => {
     const t = typeof b === "string" ? b : typeof b?.text === "string" ? b.text : ""
-    return t.includes(MARKER_ACTIVE) || t.includes(MARKER_CTX)
+    return t.includes(MARKER_ACTIVE) || t.includes(MARKER_CTX) || t.includes(MARKER_SWARM)
   })
   if (already) return
   const usesObjects = systemArr.some((b: any) => b && typeof b === "object")
@@ -939,7 +1218,7 @@ def _build_generic_one_click_cmd_md(preset: dict[str, str], *, harness_label: st
         "     - Pure Q&A / text / analysis -> call `agx_relay_chat(prompt=<task>, session_key=<session_key>, wait_seconds=55)`.\n"
         "     - Poll `agx_task_status(task_id=..., wait_seconds=55)` until terminal.\n"
         "     - Orchestrator Verification & Triage: verify `verified_after_write=True` / `checks` and run a local syntax/test/HTTP check on modified files. Fix small localized issues on host and re-verify; escalate complex logic or multi-file bugs to Web `4 Neon` (`model=\"neon\", effort=\"high\"`) and re-verify.\n"
-        "   - **Swarm Mode (two orchestrator options; default gemini_web; switch via `agx_swarm_mode(session_key=<session_key>, mode=\"gemini_web\"|\"host\")` or honor explicit user choice)** — (1) gemini_web: forward via `agx_swarm_orchestrate(prompt=<task + minimal context>, cwd=<workspace>, session_key=<session_key>, wait_seconds=35)` and poll `agx_task_status(task_id=..., wait_seconds=55)`; Gemini Web plans/summons/monitors/verifies workers (`swarm_coord` add/post/read_board/wait/model/kill/cancel), host final-verifies disk/runtime. (2) host: host orchestrates directly via `agx_swarm(action=\"add\", ...)`/`agx_swarm_post`/`agx_swarm_read_board`/`agx_swarm_wait`, then verifies.\n"
+        "   - **Swarm Mode — natural-language swarm requests need NO slash command: act immediately when the user mentions swarm/parallel workers, parse the requested orchestrator yourself, call `agx_swarm_mode(session_key=<session_key>, mode=\"gemini_web\"|\"host\")` yourself when switching, and execute this turn (workers run on Gemini Web even when relay_enabled=false); two orchestrator options (default gemini_web):** (1) gemini_web: forward via `agx_swarm_orchestrate(prompt=<task + minimal context>, cwd=<workspace>, session_key=<session_key>, wait_seconds=35)` and poll `agx_task_status(task_id=..., wait_seconds=55)`; Gemini Web plans/summons/monitors/verifies workers (`swarm_coord` add/post/read_board/wait/model/kill/cancel), host final-verifies disk/runtime. (2) host: host orchestrates directly via `agx_swarm(action=\"add\", ...)`/`agx_swarm_post`/`agx_swarm_read_board`/`agx_swarm_wait`, then verifies.\n"
         "   - **Host Direct Exception (Narrow)** — handle directly on host (`✦ Host Direct (fast path)`) ONLY for truly trivial micro-actions (tiny typo/one-word tweak, simple status/ping), ordinary light casual conversation/chit-chat, relay-management commands, or when the user explicitly asks for the host.\n"
     )
 
@@ -1029,8 +1308,12 @@ def _prune_stale_relay_dropdowns(folder: Path, preset_slugs: set[str]) -> None:
         "gemini-web-off.md",
         "gemini-web-effort.md",
     }
+    for v in SWARM_SLASH_VARIANTS:
+        keep.add(f"gemini-web-{v['suffix']}.md")
+        for slug in set(preset_slugs) | {"auto"}:
+            keep.add(f"gemini-web-{slug}-{v['suffix']}.md")
     for p in folder.glob("gemini-web*.md"):
-        if p.is_file() and p.name not in keep:
+        if p.is_file() and p.name not in keep and _looks_like_agx_generated_md(p):
             try:
                 p.unlink()
             except OSError:
@@ -1069,6 +1352,10 @@ def install_cursor_relay(*, cursor_dir: Path | None = None, state: dict[str, Any
     effort_p = cmds_dir / "gemini-web-effort.md"
     effort_p.write_text(_build_generic_effort_cmd_md(harness_label="Cursor", fallback_key="<workspace>-cursor"), encoding="utf-8")
     written.append(effort_p)
+    for spec in _swarm_command_specs(presets):
+        cp = cmds_dir / f"{spec['cmd']}.md"
+        if _write_swarm_cmd_file(cp, _build_swarm_cmd_md(spec, harness_label="Cursor", fallback_key="<workspace>-cursor")):
+            written.append(cp)
     rule_p = rules_dir / "agx-relay.mdc"
     rule_p.write_text(_CURSOR_STICKY_RULE_MDC, encoding="utf-8")
     written.append(rule_p)
@@ -1122,6 +1409,10 @@ def install_codex_relay(*, codex_dir: Path | None = None, state: dict[str, Any] 
     effort_p = prompts_dir / "gemini-web-effort.md"
     effort_p.write_text(_build_generic_effort_cmd_md(harness_label="Codex CLI", fallback_key="<workspace>-codex"), encoding="utf-8")
     written.append(effort_p)
+    for spec in _swarm_command_specs(presets):
+        cp = prompts_dir / f"{spec['cmd']}.md"
+        if _write_swarm_cmd_file(cp, _build_swarm_cmd_md(spec, harness_label="Codex CLI", fallback_key="<workspace>-codex")):
+            written.append(cp)
     if _ensure_codex_mcp_server(c_dir, remove=False):
         written.append(c_dir / "config.toml")
     return written
@@ -1139,22 +1430,76 @@ def uninstall_codex_relay(*, codex_dir: Path | None = None) -> list[Path]:
     return removed
 
 
-def install_gemini_cli_relay(*, gemini_dir: Path | None = None) -> list[Path]:
+def install_gemini_cli_relay(*, gemini_dir: Path | None = None, state: dict[str, Any] | None = None) -> list[Path]:
     g_dir = gemini_dir or (Path.home() / ".gemini")
     settings_p = g_dir / "settings.json"
     argv = _resolve_agx_mcp_argv()
+    written: list[Path] = []
     if _merge_json_mcp_server(settings_p, "agx", {"command": argv[0], "args": argv[1:]}):
-        return [settings_p]
-    return []
+        written.append(settings_p)
+    cmds_dir = g_dir / "commands"
+    cmds_dir.mkdir(parents=True, exist_ok=True)
+    st = _load_effective_relay_state(state)
+    presets = build_account_relay_presets(st)
+    for spec in _swarm_command_specs(presets):
+        cp = cmds_dir / f"{spec['cmd']}.toml"
+        if _write_swarm_cmd_file(cp, _build_swarm_cmd_toml(spec)):
+            written.append(cp)
+    return written
 
 
-def install_windsurf_relay(*, windsurf_dir: Path | None = None) -> list[Path]:
+def install_windsurf_relay(*, windsurf_dir: Path | None = None, state: dict[str, Any] | None = None) -> list[Path]:
     w_dir = windsurf_dir or (Path.home() / ".codeium" / "windsurf")
+    written: list[Path] = []
     cfg_p = w_dir / "mcp_config.json"
     argv = _resolve_agx_mcp_argv()
     if _merge_json_mcp_server(cfg_p, "agx", {"command": argv[0], "args": argv[1:]}):
-        return [cfg_p]
-    return []
+        written.append(cfg_p)
+    wf_dir = w_dir / "workflows"
+    wf_dir.mkdir(parents=True, exist_ok=True)
+    st = _load_effective_relay_state(state)
+    presets = build_account_relay_presets(st)
+    for spec in _swarm_command_specs(presets):
+        cp = wf_dir / f"{spec['cmd']}.md"
+        if _write_swarm_cmd_file(cp, _build_swarm_cmd_md(spec, harness_label="Windsurf", fallback_key="<workspace>-windsurf")):
+            written.append(cp)
+    return written
+
+
+def install_roo_relay(*, roo_dir: Path | None = None, state: dict[str, Any] | None = None) -> list[Path]:
+    """Install Roo Code swarm slash commands (`~/.roo/commands/gemini-web-*`) and `mcpServers.agx`."""
+    r_dir = roo_dir or (Path.home() / ".roo")
+    cmds_dir = r_dir / "commands"
+    cmds_dir.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    st = _load_effective_relay_state(state)
+    presets = build_account_relay_presets(st)
+    for spec in _swarm_command_specs(presets):
+        cp = cmds_dir / f"{spec['cmd']}.md"
+        if _write_swarm_cmd_file(cp, _build_swarm_cmd_md(spec, harness_label="Roo Code", fallback_key="<workspace>-roo")):
+            written.append(cp)
+    cfg_p = r_dir / "mcp_settings.json"
+    argv = _resolve_agx_mcp_argv()
+    if _merge_json_mcp_server(cfg_p, "agx", {"command": argv[0], "args": argv[1:]}):
+        written.append(cfg_p)
+    return written
+
+
+def uninstall_roo_relay(*, roo_dir: Path | None = None) -> list[Path]:
+    r_dir = roo_dir or (Path.home() / ".roo")
+    removed: list[Path] = []
+    cmds_dir = r_dir / "commands"
+    if cmds_dir.is_dir():
+        for p in cmds_dir.glob("gemini-web*.md"):
+            if p.is_file():
+                try:
+                    if SWARM_CMD_MARKER not in p.read_text(encoding="utf-8", errors="ignore"):
+                        continue
+                    p.unlink()
+                    removed.append(p)
+                except OSError:
+                    pass
+    return removed
 
 
 def _opencode_config_dir() -> Path:
@@ -1208,6 +1553,11 @@ def install_opencode_relay(
     effort_p = cmds_dir / "gemini-web-effort.md"
     effort_p.write_text(_build_opencode_effort_cmd_md(), encoding="utf-8")
     written.append(effort_p)
+
+    for spec in _swarm_command_specs(presets):
+        cp = cmds_dir / f"{spec['cmd']}.md"
+        if _write_swarm_cmd_file(cp, _build_swarm_cmd_md(spec, harness_label="OpenCode", fallback_key="<workspace>-main", fmt="opencode")):
+            written.append(cp)
 
     # Ensure `mcp.agx` exists in opencode.json / opencode.jsonc so any OpenCode install has agx tools ready
     oc_jsonc = oc_dir / "opencode.jsonc"
@@ -1322,8 +1672,12 @@ def materialize_antigravity_plugin(
     (root / "skills" / "gemini-web-effort").mkdir(parents=True, exist_ok=True)
     (root / "skills" / "gemini-mcp").mkdir(parents=True, exist_ok=True)
 
-    top_cmd = f"/gemini-web-{presets[0]['slug']}" if presets else "/gemini-web-neon"
-    suggested = ["/gemini-web", top_cmd, "/gemini-web-effort", "/gemini-web-off"]
+    top_slug = presets[0]["slug"] if presets else "neon"
+    suggested = [
+        "/gemini-web",
+        f"/gemini-web-{top_slug}-swarm-host-orchestrator",
+        f"/gemini-web-{top_slug}-swarm-gemini-web-orchestrator",
+    ]
     manifest = {
         "name": PLUGIN_NAME,
         "displayName": "AGX Gemini Web Subagent Selector",
@@ -1345,6 +1699,8 @@ def materialize_antigravity_plugin(
         "Select Gemini Web models directly from the `/` dropdown or `/agents` picker while offloading all MCP polling to an isolated `flash_lite` Subagent:\n\n"
         "- `/gemini-web` — Interactive single-select popup for your account's Gemini Web models (with effort picker)\n"
         "- `/gemini-web-effort` — Manual thinking effort picker (auto / low / medium / high)\n"
+        "- `/gemini-web-<model>-swarm-host-orchestrator` — Swarm with the host as orchestrator (`agx_swarm*`); Gemini Web workers execute\n"
+        "- `/gemini-web-<model>-swarm-gemini-web-orchestrator` — Swarm with Gemini Web as orchestrator (`agx_swarm_orchestrate`); thin host\n"
         f"{slash_bullets}\n"
         "- `/gemini-web-off` — Disable Subagent forwarding and return to the host model\n",
         encoding="utf-8",
@@ -1420,6 +1776,13 @@ def materialize_antigravity_plugin(
         s_dir = root / "skills" / f"gemini-web-{p['slug']}"
         s_dir.mkdir(parents=True, exist_ok=True)
         (s_dir / "SKILL.md").write_text(_build_one_click_model_skill_md(p), encoding="utf-8")
+    for spec in _swarm_command_specs(presets):
+        s_dir = root / "skills" / str(spec["cmd"])
+        s_dir.mkdir(parents=True, exist_ok=True)
+        (s_dir / "SKILL.md").write_text(
+            _build_swarm_cmd_md(spec, harness_label="Antigravity", fallback_key="<workspace>-agy", fmt="antigravity"),
+            encoding="utf-8",
+        )
 
     return root
 
@@ -1511,11 +1874,15 @@ def uninstall_antigravity_plugin() -> tuple[bool, str]:
 
 def _cleanup_legacy_claude_files(agents_dir: Path, cmds_dir: Path) -> None:
     for old_p in (*agents_dir.glob("gemini-mcp*.md"), *agents_dir.glob("gemini-web*.md")):
+        if not _looks_like_agx_generated_md(old_p):
+            continue
         try:
             old_p.unlink()
         except OSError:
             pass
     for old_c in (*cmds_dir.glob("gemini-mcp*.md"), *cmds_dir.glob("gemini-web*.md")):
+        if not _looks_like_agx_generated_md(old_c):
+            continue
         try:
             old_c.unlink()
         except OSError:
@@ -1651,6 +2018,19 @@ def install_claude_code_agents(
     )
     written.append(effort_cmd)
 
+    for spec in _swarm_command_specs(presets):
+        cp = cmds_dir / f"{spec['cmd']}.md"
+        if _write_swarm_cmd_file(
+            cp,
+            _build_swarm_cmd_md(
+                spec,
+                harness_label="Claude Code",
+                fallback_key="<workspace-folder-name>-claude",
+                fmt="claude",
+            ),
+        ):
+            written.append(cp)
+
     if refresh_assets_only:
         return written
 
@@ -1774,17 +2154,43 @@ def refresh_installed_relay_assets(state: dict[str, Any] | None = None) -> list[
         except Exception:  # noqa: BLE001
             pass
     codex_dir = Path(os.environ.get("CODEX_HOME") or (home / ".codex"))
-    if (codex_dir / "prompts" / "gemini-web.md").is_file():
+    codex_prompts = codex_dir / "prompts"
+    if codex_prompts.is_dir() and any(codex_prompts.glob("gemini-web*.md")):
         try:
             install_codex_relay(codex_dir=codex_dir, state=st)
             updated.append("Codex CLI")
         except Exception:  # noqa: BLE001
             pass
     cursor_dir = home / ".cursor"
-    if (cursor_dir / "commands" / "gemini-web.md").is_file():
+    cursor_cmds = cursor_dir / "commands"
+    if cursor_cmds.is_dir() and any(cursor_cmds.glob("gemini-web*.md")):
         try:
             install_cursor_relay(cursor_dir=cursor_dir, state=st)
             updated.append("Cursor")
+        except Exception:  # noqa: BLE001
+            pass
+    gemini_dir = home / ".gemini"
+    gemini_cmds = gemini_dir / "commands"
+    if gemini_cmds.is_dir() and any(gemini_cmds.glob("gemini-web*.toml")):
+        try:
+            install_gemini_cli_relay(gemini_dir=gemini_dir, state=st)
+            updated.append("Gemini CLI")
+        except Exception:  # noqa: BLE001
+            pass
+    windsurf_dir = home / ".codeium" / "windsurf"
+    windsurf_wf = windsurf_dir / "workflows"
+    if windsurf_wf.is_dir() and any(windsurf_wf.glob("gemini-web*.md")):
+        try:
+            install_windsurf_relay(windsurf_dir=windsurf_dir, state=st)
+            updated.append("Windsurf")
+        except Exception:  # noqa: BLE001
+            pass
+    roo_dir = home / ".roo"
+    roo_cmds = roo_dir / "commands"
+    if roo_cmds.is_dir() and any(roo_cmds.glob("gemini-web*.md")):
+        try:
+            install_roo_relay(roo_dir=roo_dir, state=st)
+            updated.append("Roo Code")
         except Exception:  # noqa: BLE001
             pass
     return updated
@@ -1866,9 +2272,9 @@ def _cmd_mcp_agent(args: argparse.Namespace) -> int:
         gemini_settings = Path.home() / ".gemini" / "settings.json"
         if target == "gemini" or (target == "all" and gemini_settings.is_file()):
             try:
-                gm_files = install_gemini_cli_relay(gemini_dir=Path.home() / ".gemini")
+                gm_files = install_gemini_cli_relay(gemini_dir=Path.home() / ".gemini", state=state)
                 if gm_files or target == "gemini":
-                    print(pal.ok(f"✓ Configured Gemini CLI `mcpServers.agx` ({len(gm_files)} updated)"))
+                    print(pal.ok(f"✓ Configured Gemini CLI `mcpServers.agx` + swarm slash commands ({len(gm_files)} updated)"))
                 ok_any = True
             except Exception as exc:  # noqa: BLE001
                 if target == "gemini":
@@ -1879,15 +2285,27 @@ def _cmd_mcp_agent(args: argparse.Namespace) -> int:
         windsurf_dir = Path.home() / ".codeium" / "windsurf"
         if target == "windsurf" or (target == "all" and windsurf_dir.is_dir()):
             try:
-                ws_files = install_windsurf_relay(windsurf_dir=windsurf_dir)
+                ws_files = install_windsurf_relay(windsurf_dir=windsurf_dir, state=state)
                 if ws_files or target == "windsurf":
-                    print(pal.ok(f"✓ Configured Windsurf `mcpServers.agx` ({len(ws_files)} updated)"))
+                    print(pal.ok(f"✓ Configured Windsurf `mcpServers.agx` + swarm workflows ({len(ws_files)} updated)"))
                 ok_any = True
             except Exception as exc:  # noqa: BLE001
                 if target == "windsurf":
                     print(pal.error(f"Windsurf install failed: {exc}"), file=sys.stderr)
                     return 1
                 print(pal.warn(f"• Windsurf: {exc}"))
+
+        roo_dir = Path.home() / ".roo"
+        if target == "roo" or (target == "all" and roo_dir.is_dir()):
+            try:
+                roo_files = install_roo_relay(roo_dir=roo_dir, state=state)
+                print(pal.ok(f"✓ Installed Roo Code swarm slash commands & `mcpServers.agx` ({len(roo_files)} files)"))
+                ok_any = True
+            except Exception as exc:  # noqa: BLE001
+                if target == "roo":
+                    print(pal.error(f"Roo Code relay install failed: {exc}"), file=sys.stderr)
+                    return 1
+                print(pal.warn(f"• Roo Code: {exc}"))
 
         print("")
         print(pal.header("使用方式（下拉直选当前账号网页模型 + 轻量 Subagent 极省配额转发）"))
@@ -1898,6 +2316,7 @@ def _cmd_mcp_agent(args: argparse.Namespace) -> int:
             print(i18n.tr(f"     • {cmd_col:26s} 一键切换为 {p['menu_label']} (flash_lite Subagent 转发)"))
         print(i18n.tr("     • `/gemini-web-off`          关闭 Subagent 转发，恢复宿主原有模型直接回答"))
         print(i18n.tr("  2. 或在 `/agents` 选择器中直接选 `gemini-web`（支持会话中途随时切模型，远端上下文不断连）"))
+        print(i18n.tr("  3. Swarm slash commands (all harnesses): `/gemini-web-<model>-swarm-host-orchestrator` (host orchestrates) and `/gemini-web-<model>-swarm-gemini-web-orchestrator` (Gemini Web orchestrates); dynamic variants `/gemini-web-swarm-host-orchestrator` and `/gemini-web-swarm-gemini-web-orchestrator`."))
         return 0 if ok_any else 1
 
     if action == "uninstall":
@@ -1916,6 +2335,9 @@ def _cmd_mcp_agent(args: argparse.Namespace) -> int:
         if target in ("all", "cursor"):
             removed_cr = uninstall_cursor_relay()
             print(pal.ok(f"✓ Removed Cursor `agx-relay` files ({len(removed_cr)})"))
+        if target in ("all", "roo"):
+            removed_roo = uninstall_roo_relay()
+            print(pal.ok(f"✓ Removed Roo Code swarm slash commands ({len(removed_roo)})"))
         return 0
 
     # status
@@ -1960,7 +2382,7 @@ def register_mcp_agent_subparser(
     )
     p_ma.add_argument(
         "--target",
-        choices=("all", "agy", "claude", "opencode", "codex", "cursor", "gemini", "windsurf"),
+        choices=("all", "agy", "claude", "opencode", "codex", "cursor", "gemini", "windsurf", "roo"),
         default="all",
         help="Target host harness (default: all auto-detected harnesses)",
     )

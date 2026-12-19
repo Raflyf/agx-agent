@@ -85,6 +85,81 @@ class TestSnapgentBridge(unittest.TestCase):
         )
         self.assertEqual(res["tools"][0]["name"], "query-docs")
 
+    def test_packaged_zipapp_resolves_sibling_snapgent_config(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "agx" / "bin" / "agx"
+            archive.parent.mkdir(parents=True)
+            archive.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+            cfg = root / "snapgent-connector-main-rebuild-rust" / "config.json"
+            cfg.parent.mkdir()
+            cfg.write_text(
+                json.dumps({"mcpServers": {"vscode": {"command": "vscode_mcp.exe"}}}),
+                encoding="utf-8",
+            )
+            unrelated = root / "elsewhere"
+            unrelated.mkdir()
+            with (
+                mock.patch.object(sb, "__file__", str(archive / "snapgent_bridge.py")),
+                mock.patch.object(sys, "argv", [str(archive), "mcp-serve"]),
+            ):
+                resolved = sb._resolve_snapgent_config(cwd=str(unrelated))
+            self.assertEqual(resolved, cfg.resolve())
+
+    def test_resumed_prompt_reinjects_bridge_tool_catalog(self) -> None:
+        catalog = "- **vscode** (2): read_file, run_command"
+        resumed = sb._build_resumed_prompt("check workspace", "D:/workspace", catalog, "")
+        self.assertIn("agx snapgent bridge is ACTIVE", resumed)
+        self.assertIn("Connected MCP servers", resumed)
+        self.assertIn("vscode", resumed)
+        self.assertIn("fenced ```json", resumed)
+        self.assertIn("Task:\ncheck workspace", resumed)
+        initial = sb._build_initial_prompt("check workspace", "D:/workspace", catalog, "")
+        self.assertIn("agx snapgent tool bridge", initial)
+        self.assertIn("vscode", initial)
+
+    def test_run_loop_injects_bridge_on_resumed_conversation(self) -> None:
+        from unittest import mock
+
+        import agx_cli as ga
+
+        captured: list[str] = []
+
+        def _fake_stream(prompt: str, state: dict, cookie_str: str, **kwargs: object) -> dict:
+            captured.append(prompt)
+            return {
+                "ok": True,
+                "summary": {
+                    "text": "done",
+                    "conversationId": "c_existing",
+                    "requestId": "r1",
+                    "responseId": "rc1",
+                },
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(sb, "_load_mcp_configs", return_value={}),
+                mock.patch.object(sb, "_load_global_context", return_value=""),
+                mock.patch.object(ga, "stream_gemini_turn_pooled", side_effect=_fake_stream),
+            ):
+                res = sb.run_snapgent_loop(
+                    "ping task",
+                    cwd=tmp,
+                    state={"logged_in": True},
+                    cookie_str="cookie=1",
+                    conversation_id="c_existing",
+                    max_steps=1,
+                )
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(captured), 1)
+        self.assertIn("agx snapgent bridge is ACTIVE", captured[0])
+        self.assertIn("Connected MCP servers", captured[0])
+        self.assertIn("local", captured[0])
+        self.assertIn("Task:\nping task", captured[0])
+
     def test_extract_modified_paths_and_tool_classification(self) -> None:
         self.assertTrue(sb._is_write_tool("apply_edits"))
         self.assertTrue(sb._is_write_tool("write_file"))

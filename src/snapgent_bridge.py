@@ -578,6 +578,41 @@ class BuiltinLocalClient:
             return False, str(exc)
 
 
+def _snapgent_roots(cwd: str = "") -> list[Path]:
+    """Search roots for snapgent config.json, including packaged zipapp locations."""
+    ordered: list[Path] = []
+
+    def _add(path: Path) -> None:
+        try:
+            resolved = path.expanduser().resolve()
+        except OSError:
+            resolved = path.expanduser()
+        if resolved not in ordered:
+            ordered.append(resolved)
+
+    if cwd:
+        c_path = Path(cwd)
+        _add(c_path)
+        _add(c_path.parent)
+
+    # Source checkout (src/..), zipapp archive (bin/agx) and entrypoint ancestors.
+    for anchor in (Path(__file__), Path(sys.argv[0] or "")):
+        if not str(anchor):
+            continue
+        try:
+            cur = anchor.expanduser().resolve()
+        except OSError:
+            cur = anchor.expanduser()
+        for _ in range(4):
+            cur = cur.parent
+            _add(cur)
+            if cur == cur.parent:
+                break
+
+    _add(Path.home())
+    return ordered
+
+
 def _resolve_snapgent_config(explicit_path: Path | None = None, cwd: str = "") -> Path | None:
     if explicit_path is not None:
         return explicit_path.expanduser()
@@ -585,15 +620,8 @@ def _resolve_snapgent_config(explicit_path: Path | None = None, cwd: str = "") -
     if env_cfg:
         return Path(env_cfg).expanduser()
 
-    roots: list[Path] = []
-    if cwd:
-        roots.append(Path(cwd).resolve())
-        roots.append(Path(cwd).resolve().parent)
-    roots.append(Path(__file__).resolve().parent.parent.parent)
-    roots.append(Path.home())
-
     seen: set[Path] = set()
-    for r in roots:
+    for r in _snapgent_roots(cwd=cwd):
         cands = [r / "config.json"] + [r / name / "config.json" for name in _SNAPGENT_DIR_CANDIDATES]
         for cand in cands:
             if cand in seen or not cand.is_file():
@@ -867,6 +895,37 @@ def _build_initial_prompt(
 ) -> str:
     return (
         f"Local workspace (`cwd`): `{cwd}` ({_describe_fs_roots()}).\n"
+        "You are connected to this host through the agx snapgent tool bridge. "
+        "Use ONLY the local tools listed under `Connected MCP servers` for host filesystem, shell, and MCP work; "
+        "built-in Gemini Web cloud tools cannot see this host and must not be used as an excuse that local access is unavailable.\n"
+        "Run local tools using fenced ```json blocks (one or more per turn, **at most ONE large file per turn** so output never truncates):\n"
+        "```json\n"
+        '{"command": "exact_tool_name", "params": {"key": "value"}}\n'
+        "```\n"
+        "Use `{\"command\": \"list_commands\", \"params\": {\"server\": \"<name>\"}}` for exact parameter schemas when needed. "
+        "Do NOT dump full file contents in prose—edit/write/verify via tools, then return a concise verified summary.\n"
+        "Verification contract before finishing: after your final edit/write, run objective checks via tools "
+        "(compile/syntax check, tests, HTTP/DOM check, or read-back) and report exact modified file paths, commands run, and observed pass/fail output.\n\n"
+        f"Connected MCP servers:\n{tool_catalog}\n\n"
+        + (f"Workspace notes:\n{global_ctx}\n\n" if global_ctx else "")
+        + f"Task:\n{user_prompt}"
+    )
+
+
+def _build_resumed_prompt(
+    user_prompt: str,
+    cwd: str,
+    tool_catalog: str,
+    global_ctx: str,
+) -> str:
+    """Re-inject the local tool bridge when resuming a Gemini Web conversation created outside snapgent."""
+    return (
+        f"Local workspace (`cwd`): `{cwd}` ({_describe_fs_roots()}).\n"
+        "This Gemini Web conversation may already contain earlier relay chat without the local tool setup. "
+        "The agx snapgent bridge is ACTIVE for this task: use ONLY the local tools listed under `Connected MCP servers` below "
+        "for all host filesystem, shell, and MCP work (including simple reads/tests). "
+        "Do NOT reply with built-in Gemini Web/cloud tool-class disclaimers and do NOT claim host access is unavailable — "
+        "emit a fenced ```json command block instead.\n"
         "Run local tools using fenced ```json blocks (one or more per turn, **at most ONE large file per turn** so output never truncates):\n"
         "```json\n"
         '{"command": "exact_tool_name", "params": {"key": "value"}}\n'
@@ -972,14 +1031,10 @@ def run_snapgent_loop(
         final_text = ""
 
         next_prompt = (
-            prompt
+            _build_resumed_prompt(prompt, eff_cwd, tool_catalog, global_ctx)
             if cur_conv
             else _build_initial_prompt(prompt, eff_cwd, tool_catalog, global_ctx)
         )
-        if cur_conv:
-            next_prompt = (
-                f"Workspace (`cwd`): `{eff_cwd}`. Emit fenced ```json `command` blocks for local tools, verify any edits via tools before finishing, and include exact observed outputs.\n\nTask:\n{prompt}"
-            )
 
         for step in range(1, max(1, int(max_steps)) + 1):
             if cancel_event is not None and cancel_event.is_set():

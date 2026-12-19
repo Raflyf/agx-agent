@@ -612,6 +612,253 @@ class ModelCatalogRefreshAndNoticeTests(unittest.TestCase):
         self.assertEqual(ga.models_fingerprint(old_models), ga.models_fingerprint(list(reversed(old_models))))
         self.assertNotEqual(ga.models_fingerprint(old_models), ga.models_fingerprint(new_models))
 
+    def test_missing_model_forces_refresh_before_downgrade_with_cooldown(self) -> None:
+        stale_models = [
+            {
+                "id": "2222222222222222",
+                "title": "Auto",
+                "description": "Adapts to your needs",
+                "mode_category": "MODE_CATEGORY_FLASH_LITE",
+            },
+        ]
+        fresh_models = [
+            *stale_models,
+            {
+                "id": "5555555555555555",
+                "title": "Helium",
+                "description": "Helium",
+                "mode_category": "MODE_CATEGORY_FAST",
+            },
+            {
+                "id": "6666666666666666",
+                "title": "Neon",
+                "description": "Neon",
+                "mode_category": "MODE_CATEGORY_PRO",
+            },
+        ]
+        state = {
+            "logged_in": True,
+            "_model_refresh_live": True,
+            "available_models": stale_models,
+            "models_checked_at": time.time(),
+            "bl": "bl_test",
+        }
+        saved_holder: dict[str, dict[str, object]] = {"state": ga._strip_transient_state_keys(state)}
+
+        def _fake_load() -> dict[str, object]:
+            d = dict(saved_holder["state"])
+            d["_model_refresh_live"] = True
+            return d
+
+        def _fake_save(st: dict[str, object]) -> None:
+            saved_holder["state"] = ga._strip_transient_state_keys(st)
+
+        with (
+            mock.patch.dict(os.environ, {"AGX_MODEL_MISS_REFRESH_COOLDOWN_SEC": "60"}, clear=False),
+            mock.patch.object(ga, "_load_user_cfg", return_value={}),
+            mock.patch.object(ga, "_state_flock", return_value=contextlib.nullcontext()),
+            mock.patch.object(ga, "load_state", side_effect=_fake_load),
+            mock.patch.object(ga, "save_state", side_effect=_fake_save),
+            mock.patch.object(ga, "load_cookie", return_value="cookie=1"),
+            mock.patch.object(ga, "fetch_available_models", return_value=fresh_models) as m_fetch,
+            mock.patch("mcp_relay_agent.refresh_installed_relay_assets", return_value=["OpenCode"]),
+        ):
+            notices: list[str] = []
+            cat, num, mid = ga.resolve_model_spec("helium", "", state, notices=notices)
+            self.assertEqual((cat, num, mid), ("MODE_CATEGORY_FAST", 1, "5555555555555555"))
+            self.assertEqual(notices, [])
+            self.assertEqual(m_fetch.call_count, 1)
+            self.assertEqual(
+                [m["title"] for m in saved_holder["state"]["available_models"]],
+                ["Auto", "Helium", "Neon"],
+            )
+            self.assertGreater(float(saved_holder["state"]["models_miss_refresh_at"]["helium"]), 0.0)
+            self.assertNotIn("_model_refresh_live", saved_holder["state"])
+
+            # The caller's state now carries the refreshed catalog; another model resolves without another fetch.
+            cat2, _, mid2 = ga.resolve_model_spec("neon", "", state, notices=[])
+            self.assertEqual((cat2, mid2), ("MODE_CATEGORY_PRO", "6666666666666666"))
+            self.assertEqual(m_fetch.call_count, 1)
+
+    def test_missing_model_refresh_respects_cooldown_when_still_unavailable(self) -> None:
+        stale_models = [
+            {
+                "id": "2222222222222222",
+                "title": "Auto",
+                "description": "Adapts to your needs",
+                "mode_category": "MODE_CATEGORY_FLASH_LITE",
+            },
+        ]
+        state = {
+            "logged_in": True,
+            "_model_refresh_live": True,
+            "available_models": stale_models,
+            "models_checked_at": time.time(),
+            "bl": "bl_test",
+        }
+        saved_holder: dict[str, dict[str, object]] = {"state": ga._strip_transient_state_keys(state)}
+
+        def _fake_load() -> dict[str, object]:
+            d = dict(saved_holder["state"])
+            d["_model_refresh_live"] = True
+            return d
+
+        def _fake_save(st: dict[str, object]) -> None:
+            saved_holder["state"] = ga._strip_transient_state_keys(st)
+
+        with (
+            mock.patch.dict(os.environ, {"AGX_MODEL_MISS_REFRESH_COOLDOWN_SEC": "60"}, clear=False),
+            mock.patch.object(ga, "_load_user_cfg", return_value={}),
+            mock.patch.object(ga, "_state_flock", return_value=contextlib.nullcontext()),
+            mock.patch.object(ga, "load_state", side_effect=_fake_load),
+            mock.patch.object(ga, "save_state", side_effect=_fake_save),
+            mock.patch.object(ga, "load_cookie", return_value="cookie=1"),
+            mock.patch.object(ga, "fetch_available_models", return_value=stale_models) as m_fetch,
+        ):
+            notices: list[str] = []
+            cat, _, mid = ga.resolve_model_spec("helium", "", state, notices=notices)
+            self.assertEqual((cat, mid), ("MODE_CATEGORY_FLASH_LITE", "2222222222222222"))
+            self.assertEqual(m_fetch.call_count, 1)
+            self.assertEqual(len(notices), 1)
+            self.assertIn("helium", notices[0])
+            self.assertIn("Auto", notices[0])
+
+            notices2: list[str] = []
+            cat2, _, mid2 = ga.resolve_model_spec("helium", "", state, notices=notices2)
+            self.assertEqual((cat2, mid2), ("MODE_CATEGORY_FLASH_LITE", "2222222222222222"))
+            self.assertEqual(m_fetch.call_count, 1)
+            self.assertEqual(len(notices2), 1)
+
+    def test_incomplete_auto_only_catalog_retries_before_full_ttl(self) -> None:
+        auto_only = [
+            {
+                "id": "2222222222222222",
+                "title": "Auto",
+                "description": "Adapts to your needs",
+                "mode_category": "MODE_CATEGORY_FLASH_LITE",
+            },
+        ]
+        fresh = [
+            *auto_only,
+            {
+                "id": "5555555555555555",
+                "title": "Helium",
+                "description": "Helium",
+                "mode_category": "MODE_CATEGORY_FAST",
+            },
+        ]
+        state = {
+            "logged_in": True,
+            "available_models": auto_only,
+            "models_checked_at": time.time() - 120.0,
+            "bl": "bl_test",
+        }
+        saved_holder: dict[str, dict[str, object]] = {"state": dict(state)}
+
+        def _fake_load() -> dict[str, object]:
+            return dict(saved_holder["state"])
+
+        def _fake_save(st: dict[str, object]) -> None:
+            saved_holder["state"] = dict(st)
+
+        with (
+            mock.patch.dict(
+                os.environ,
+                {"AGX_MODEL_REFRESH_TTL_SEC": "1800", "AGX_MODEL_INCOMPLETE_RETRY_SEC": "60"},
+                clear=False,
+            ),
+            mock.patch.object(ga, "_state_flock", return_value=contextlib.nullcontext()),
+            mock.patch.object(ga, "load_state", side_effect=_fake_load),
+            mock.patch.object(ga, "save_state", side_effect=_fake_save),
+            mock.patch.object(ga, "fetch_available_models", return_value=fresh) as m_fetch,
+            mock.patch("mcp_relay_agent.refresh_installed_relay_assets", return_value=[]),
+        ):
+            st, changed = ga.maybe_auto_refresh_models(state, "cookie=1", ttl_sec=1800)
+            self.assertTrue(changed)
+            self.assertEqual([m["title"] for m in st["available_models"]], ["Auto", "Helium"])
+            self.assertEqual(m_fetch.call_count, 1)
+
+        fresh_state = {
+            "logged_in": True,
+            "available_models": auto_only,
+            "models_checked_at": time.time() - 10.0,
+            "bl": "bl_test",
+        }
+        # Complete catalog remains valid; Auto/Flash-Lite-only responses must not clobber richer cache.
+        # (See separate incomplete-retry test for short retry behavior on rich vs sparse transitions.)
+        with (
+            mock.patch.dict(os.environ, {"AGX_MODEL_INCOMPLETE_RETRY_SEC": "60"}, clear=False),
+            mock.patch.object(ga, "fetch_available_models", return_value=fresh) as m_fetch2,
+        ):
+            st2, changed2 = ga.maybe_auto_refresh_models(fresh_state, "cookie=1", ttl_sec=1800)
+            self.assertFalse(changed2)
+            self.assertEqual(m_fetch2.call_count, 0)
+            self.assertEqual(st2["available_models"], auto_only)
+
+    def test_incomplete_refresh_response_does_not_overwrite_richer_catalog(self) -> None:
+        rich_models = [
+            {
+                "id": "1111111111111111",
+                "title": "4 Hydrogen",
+                "description": "Fast",
+                "mode_category": "MODE_CATEGORY_FAST",
+            },
+            {
+                "id": "3333333333333333",
+                "title": "4 Neon",
+                "description": "Pro",
+                "mode_category": "MODE_CATEGORY_PRO",
+            },
+            {
+                "id": "2222222222222222",
+                "title": "Auto",
+                "description": "Adaptive",
+                "mode_category": "MODE_CATEGORY_AUTO",
+            },
+        ]
+        auto_only = [
+            {
+                "id": "9999999999999999",
+                "title": "Auto",
+                "description": "Adapts to your needs",
+                "mode_category": "MODE_CATEGORY_FLASH_LITE",
+            },
+        ]
+        state = {
+            "logged_in": True,
+            "_model_refresh_live": True,
+            "available_models": rich_models,
+            "models_checked_at": time.time(),
+            "bl": "bl_test",
+        }
+        saved_holder: dict[str, dict[str, object]] = {"state": ga._strip_transient_state_keys(state)}
+
+        def _fake_load() -> dict[str, object]:
+            d = dict(saved_holder["state"])
+            d["_model_refresh_live"] = True
+            return d
+
+        def _fake_save(st: dict[str, object]) -> None:
+            saved_holder["state"] = ga._strip_transient_state_keys(st)
+
+        with (
+            mock.patch.object(ga, "_state_flock", return_value=contextlib.nullcontext()),
+            mock.patch.object(ga, "load_state", side_effect=_fake_load),
+            mock.patch.object(ga, "save_state", side_effect=_fake_save),
+            mock.patch.object(ga, "load_cookie", return_value="cookie=1"),
+            mock.patch.object(ga, "fetch_available_models", return_value=auto_only) as m_fetch,
+            mock.patch("mcp_relay_agent.refresh_installed_relay_assets") as m_refresh,
+        ):
+            st, changed = ga.maybe_auto_refresh_models(state, "cookie=1", force=True)
+            self.assertFalse(changed)
+            self.assertEqual(m_fetch.call_count, 1)
+            self.assertEqual(m_refresh.call_count, 0)
+            self.assertEqual(
+                [m["title"] for m in saved_holder["state"]["available_models"]],
+                ["4 Hydrogen", "4 Neon", "Auto"],
+            )
+            self.assertEqual(st["available_models"], rich_models)
+
 
 if __name__ == "__main__":
     unittest.main()

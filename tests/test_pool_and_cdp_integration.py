@@ -129,7 +129,7 @@ class _IsolatedAgxHomeTestCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.base_dir = Path(self._tmp.name).resolve()
         self._patches = [
-            mock.patch.dict("os.environ", {"AGX_HOME": str(self.base_dir)}, clear=False),
+            mock.patch.dict("os.environ", {"AGX_HOME": str(self.base_dir), "GEMINI_COOKIE": ""}, clear=False),
             mock.patch.object(ga, "BASE_DIR", self.base_dir),
             mock.patch.object(ga, "COOKIE_FILE", self.base_dir / "cookie.txt"),
             mock.patch.object(ga, "STATE_FILE", self.base_dir / "session_state.json"),
@@ -509,6 +509,7 @@ class GatewayPoolRoutingAndFailoverTests(_IsolatedAgxHomeTestCase):
 
         with (
             mock.patch.object(ga, "_load_user_cfg", return_value={}),
+            mock.patch.object(ga, "fetch_available_models", return_value=[]),
             mock.patch.object(ga, "stream_gemini_turn", side_effect=_fake_turn),
         ):
             req = urllib.request.Request(

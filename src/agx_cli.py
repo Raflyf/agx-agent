@@ -2582,7 +2582,11 @@ def load_state() -> dict[str, Any]:
             return {}
         try:
             data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
+            if isinstance(data, dict):
+                # 仅运行时标记：允许模型解析器在命中缺失别名时按冷却时间强制刷新 otAQ7b 缓存
+                data["_model_refresh_live"] = True
+                return data
+            return {}
         except (json.JSONDecodeError, OSError):
             return {}
 
@@ -2701,6 +2705,7 @@ _TRANSIENT_RUNTIME_STATE_KEYS = frozenset({
     "_cookie_file",
     "_state_file",
     "_refreshed_cookie",
+    "_model_refresh_live",
 })
 
 
@@ -3001,12 +3006,52 @@ def get_model_refresh_ttl_seconds() -> float:
     return 1800.0
 
 
+def get_model_incomplete_refresh_retry_seconds() -> float:
+    raw = os.environ.get("AGX_MODEL_INCOMPLETE_RETRY_SEC", "").strip()
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return 60.0
+
+
+def get_model_missing_refresh_cooldown_seconds() -> float:
+    raw = os.environ.get("AGX_MODEL_MISS_REFRESH_COOLDOWN_SEC", "").strip()
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return 60.0
+
+
+_MODEL_INCOMPLETE_SAFE_CATEGORIES = frozenset({
+    "",
+    "MODE_CATEGORY_UNSPECIFIED",
+    "MODE_CATEGORY_AUTO",
+    "MODE_CATEGORY_FLASH_LITE",
+})
+
+
+def models_catalog_looks_incomplete(models: Any) -> bool:
+    """仅含 Auto/Flash-Lite 的缓存可能是一次不完整响应，按短重试周期主动纠正。"""
+    if not isinstance(models, list) or not models:
+        return False
+    rows = [m for m in models if isinstance(m, dict) and str(m.get("id") or "").strip()]
+    if not rows:
+        return True
+    return all(str(m.get("mode_category") or "").strip() in _MODEL_INCOMPLETE_SAFE_CATEGORIES for m in rows)
+
+
 def maybe_auto_refresh_models(
     state: dict[str, Any],
     cookie_str: str | None = None,
     *,
     force: bool = False,
     ttl_sec: float | None = None,
+    incomplete_retry_sec: float | None = None,
+    extra_updates: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """TTL 到期后静默拉取最新 otAQ7b 模型表；模型增删改时自动刷新已安装宿主菜单并落盘。"""
     if not isinstance(state, dict) or not state.get("logged_in"):
@@ -3020,6 +3065,14 @@ def maybe_auto_refresh_models(
     ttl = get_model_refresh_ttl_seconds() if ttl_sec is None else max(0.0, float(ttl_sec))
     if ttl <= 0 and not force:
         return state, False
+    if not force and models_catalog_looks_incomplete(avail):
+        retry_sec = (
+            get_model_incomplete_refresh_retry_seconds()
+            if incomplete_retry_sec is None
+            else max(0.0, float(incomplete_retry_sec))
+        )
+        if retry_sec > 0:
+            ttl = min(ttl, retry_sec)
     now = time.time()
     try:
         last = float(state.get("models_checked_at") or 0.0)
@@ -3045,9 +3098,14 @@ def maybe_auto_refresh_models(
         timeout=8,
     )
     old_fp = models_fingerprint(avail)
+    # 访客/降级响应有时只返回 Auto(Flash-Lite)，绝不能用它覆盖已有的多模型缓存。
+    if models_catalog_looks_incomplete(new_models) and not models_catalog_looks_incomplete(avail):
+        new_models = []
     changed = bool(new_models) and models_fingerprint(new_models) != old_fp
     with _state_flock():
         latest = load_state() or dict(state)
+        if extra_updates:
+            latest.update(extra_updates)
         latest["models_checked_at"] = now
         if changed:
             latest["available_models"] = new_models
@@ -3066,6 +3124,47 @@ def maybe_auto_refresh_models(
         state["_models_changed"] = True
         state["_relay_assets_refreshed"] = refreshed
     return state, changed
+
+
+def maybe_refresh_models_for_missing(
+    state: dict[str, Any],
+    raw_model: str,
+    cookie_str: str | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """请求具体模型未命中缓存时强制拉一次实时 otAQ7b（受冷却时间限制，防抖防刷）。"""
+    if not isinstance(state, dict) or not state.get("_model_refresh_live") or not state.get("logged_in"):
+        return state, False
+    sf_override = state.get("_state_file")
+    if sf_override and Path(str(sf_override)).expanduser().resolve() != STATE_FILE.resolve():
+        return state, False
+    miss_key = re.sub(r"[^a-z0-9]+", "-", str(raw_model or "").strip().lower()).strip("-")
+    if not miss_key or miss_key in ("auto", "auto-best", "best", "unspecified"):
+        return state, False
+    cooldown = get_model_missing_refresh_cooldown_seconds()
+    raw_map = state.get("models_miss_refresh_at")
+    miss_map: dict[str, float] = {}
+    if isinstance(raw_map, dict):
+        for k, v in raw_map.items():
+            try:
+                miss_map[str(k)] = float(v)
+            except (TypeError, ValueError):
+                continue
+    now = time.time()
+    last = miss_map.get(miss_key, 0.0)
+    if cooldown > 0 and last > 0 and (now - last) < cooldown:
+        return state, False
+    miss_map[miss_key] = now
+    if len(miss_map) > 64:
+        miss_map = dict(sorted(miss_map.items(), key=lambda kv: kv[1], reverse=True)[:64])
+    cookie = (cookie_str or "").strip() or load_cookie()
+    if not cookie:
+        return state, False
+    return maybe_auto_refresh_models(
+        state,
+        cookie,
+        force=True,
+        extra_updates={"models_miss_refresh_at": miss_map},
+    )
 
 
 def find_model_record(
@@ -3179,6 +3278,14 @@ def resolve_model_spec(
     if not isinstance(avail, list):
         avail = []
 
+    def _try_refresh_missing_model() -> tuple[dict[str, Any], bool]:
+        refreshed_state, refreshed_changed = maybe_refresh_models_for_missing(state, raw)
+        if isinstance(refreshed_state, dict) and refreshed_state is not state:
+            for meta_key in ("available_models", "models_updated_at", "models_checked_at", "models_miss_refresh_at"):
+                if meta_key in refreshed_state:
+                    state[meta_key] = refreshed_state[meta_key]
+        return refreshed_state if isinstance(refreshed_state, dict) else state, refreshed_changed
+
     def _auto_downgrade_if_unavailable(cat_enum: str, cat_num: int, resolved_id: str) -> tuple[str, int, str]:
         """当账号已登录且拥有实时模型列表，但并不具备所请求的高阶订阅档位（如非 Ultra 账号请求 carbon/ultra）时，自动平滑适配到该账号最高可用档位。"""
         if override_id or resolved_id or not avail or not bool(state.get("logged_in")):
@@ -3188,6 +3295,9 @@ def resolve_model_spec(
         has_cat = any(isinstance(m, dict) and str(m.get("mode_category") or "").strip() == cat_enum for m in avail)
         if has_cat:
             return cat_enum, cat_num, resolved_id
+        refreshed_state, refreshed_changed = _try_refresh_missing_model()
+        if refreshed_changed:
+            return resolve_model_spec(raw, mode_id_override, refreshed_state, notices=notices)
         cfg = _load_user_cfg()
         allow_dg = bool(((cfg.get("defaults") or {}).get("auto_downgrade_model", True)))
         if not allow_dg:
@@ -3342,6 +3452,10 @@ def resolve_model_spec(
     if fallback_cat and fallback_cat in MODE_CATEGORY_SPECS:
         cat_enum, cat_num = MODE_CATEGORY_SPECS[fallback_cat]
         return _auto_downgrade_if_unavailable(cat_enum, cat_num, override_id)
+
+    refreshed_state, refreshed_changed = _try_refresh_missing_model()
+    if refreshed_changed:
+        return resolve_model_spec(raw, mode_id_override, refreshed_state, notices=notices)
 
     avail_hints = [
         model_display_name_from_record(m)
@@ -3518,6 +3632,9 @@ def perform_sync(
         rpc_prefix=rpc_prefix,
         source_path=eff_page_path,
     )
+    prev_models = prev.get("available_models")
+    if models_catalog_looks_incomplete(available_models) and not models_catalog_looks_incomplete(prev_models):
+        available_models = list(prev_models) if isinstance(prev_models, list) else []
 
     models_changed = bool(available_models) and models_fingerprint(available_models) != models_fingerprint(
         prev.get("available_models")

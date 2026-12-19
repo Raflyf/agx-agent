@@ -1415,6 +1415,7 @@ def _build_mcp_selectable_catalog(state: dict[str, Any]) -> list[dict[str, Any]]
         {"id": "carbon", "selector_alias": "carbon-max", "display": "4 Carbon (Ultra / Deep Think)", "recommended_effort": "high", "category": "MODE_CATEGORY_ULTRA"},
         {"id": "neon", "selector_alias": "neon-xhigh", "display": "4 Neon (Pro / Extra High)", "recommended_effort": "high", "category": "MODE_CATEGORY_PRO"},
         {"id": "hydrogen", "selector_alias": "hydrogen", "display": "4 Hydrogen (Fast)", "recommended_effort": "high", "category": "MODE_CATEGORY_FAST"},
+        {"id": "helium", "selector_alias": "helium", "display": "Helium (Fast)", "recommended_effort": "high", "category": "MODE_CATEGORY_FAST"},
     ]
 
 
@@ -1826,7 +1827,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "properties": {
                 "prompt": {"type": "string", "description": "必填：任务描述或提问内容"},
                 "conversation": {"type": "string", "description": "可选：续聊目标（c_xxx、网页 URL 或分享短链）"},
-                "model": {"type": "string", "description": "可选：模型代号（carbon / neon / hydrogen / auto），默认沿用 agx 全局配置"},
+                "model": {"type": "string", "description": "可选：模型代号（carbon / neon / hydrogen / helium / auto），默认沿用 agx 全局配置"},
                 "effort": {"type": "string", "description": "可选：思考强度（auto / low / medium / high / max）"},
                 "feature_mode": {"type": "string", "enum": ["auto", "remy", "janus", "vesper", "chat"], "description": "可选：Agent 子模式（auto 自动检测 / remy 标准沙盒 / janus 设备操控 / vesper / chat 普通网页对话）"},
                 "transport": {"type": "string", "enum": ["http", "webchannel"], "description": "可选：传输通道"},
@@ -1864,7 +1865,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "action_choice": {"type": "string", "description": "响应 154 操作确认卡的按钮文本（如 '允许' 或 '不允许'）"},
                 "user_confirmed": {"type": "boolean", "default": False, "description": "154 安全确认门禁：仅在已向终端用户展示完整风险并获明确同意后才可设为 true"},
                 "elicitation_index": {"type": "integer", "minimum": 1, "description": "按 1-based 编号选中推荐追问选项"},
-                "model": {"type": "string", "description": "可选：续聊时热切换模型代号（carbon / neon / hydrogen / auto）"},
+                "model": {"type": "string", "description": "可选：续聊时热切换模型代号（carbon / neon / hydrogen / helium / auto）"},
                 "effort": {"type": "string", "description": "可选：续聊时覆盖思考强度（auto / low / medium / high / max）"},
                 "feature_mode": {"type": "string", "enum": ["auto", "remy", "janus", "vesper", "chat"], "description": "可选：覆盖 Agent 子模式"},
                 "transport": {"type": "string", "enum": ["http", "webchannel"], "description": "可选：覆盖传输通道"},
@@ -1891,12 +1892,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "agx_mcp_model",
-        "description": "在 Gemini MCP 转发通道内部列出可选模型（4 Carbon / 4 Neon / 4 Hydrogen / Auto）、热切换当前会话或全局的 MCP 模型与思考强度（auto..max）、开启/关闭持久转发态或重置远端会话上下文。",
+        "description": "在 Gemini MCP 转发通道内部列出可选模型（4 Carbon / 4 Neon / 4 Hydrogen / Helium / Auto）、热切换当前会话或全局的 MCP 模型与思考强度（auto..max）、开启/关闭持久转发态或重置远端会话上下文。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "session_key": {"type": "string", "default": "default", "description": "宿主会话标识（建议传当前宿主 conversationId，以实现按会话独立绑定上下文与模型）"},
-                "model": {"type": "string", "description": "可选：要切换的 MCP 模型（carbon / neon / hydrogen / auto / carbon-max / neon-xhigh 或 16 位 modeId）；省略时仅查询"},
+                "model": {"type": "string", "description": "可选：要切换的 MCP 模型（carbon / neon / hydrogen / helium / auto / carbon-max / neon-xhigh 或 16 位 modeId）；省略时仅查询"},
                 "effort": {"type": "string", "description": "可选：要切换的思考强度（auto / low / medium / high / max）"},
                 "feature_mode": {"type": "string", "enum": ["auto", "remy", "janus", "vesper", "chat"], "description": "可选：Agent 子模式"},
                 "relay_enabled": {"type": "boolean", "description": "可选：开启(true)或关闭(false)当前宿主会话的 Subagent 自动转发钩子"},
@@ -1919,7 +1920,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "session_key": {"type": "string", "default": "default", "description": "宿主会话标识（传宿主 conversationId 即可自动维持多轮连续上下文）"},
                 "prior_context": {"type": "string", "description": "可选：从普通会话中途切入 MCP 转发模式时，首轮附带的此前历史对话摘要（已建连后自动忽略防重复）"},
                 "local_context": {"type": "string", "description": "可选：主 Agent 在本地工作区读取的相关代码片段、diff 或命令输出"},
-                "model": {"type": "string", "description": "可选：切换或覆盖本会话的 MCP 模型（carbon / neon / hydrogen / auto）"},
+                "model": {"type": "string", "description": "可选：切换或覆盖本会话的 MCP 模型（carbon / neon / hydrogen / helium / auto）"},
                 "effort": {"type": "string", "description": "可选：切换或覆盖思考强度（auto / low / medium / high / max）"},
                 "feature_mode": {"type": "string", "enum": ["auto", "remy", "janus", "vesper", "chat"], "description": "可选：Agent 子模式"},
                 "persist_model": {"type": "boolean", "default": True, "description": "若传了 model/effort，是否持久保存为该 session_key 后续轮次的默认 MCP 模型"},
@@ -1944,7 +1945,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "prompt": {"type": "string", "description": "Task or prompt for Gemini Web + snapgent tools"},
                 "cwd": {"type": "string", "description": "Workspace directory (default: current directory)"},
                 "session_key": {"type": "string", "default": "default", "description": "Host session key"},
-                "model": {"type": "string", "description": "Optional model override (neon / hydrogen / auto)"},
+                "model": {"type": "string", "description": "Optional model override (neon / hydrogen / helium / auto)"},
                 "effort": {"type": "string", "description": "Optional effort override (auto / low / medium / high / max)"},
                 "max_steps": {"type": "integer", "minimum": 1, "maximum": 40, "default": 15, "description": "Max tool-calling rounds"},
                 "all_mcps": {"type": "boolean", "default": False, "description": "Enable all MCP servers in snapgent config.json"},

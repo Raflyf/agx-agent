@@ -8,7 +8,7 @@
    - 首轮调用 `invoke_subagent(TypeName="gemini-web", Model="flash_lite", ...)`，子代理将自身 `subagent_id` 写入 `mcp_relays/<session_key>.json`；
    - 后续轮次 `PreInvocation` 钩子自动把已绑定的 `subagent_id` 注入提示，主会话仅需 1 次 `send_message` 唤醒同一 `idle` 子代理即可接续同一条 Gemini 网页版 `c_xxx` 会话上下文。
 2. **账号自适应下拉模型直选**：
-   - 自动根据当前登录账号 `otAQ7b` 实时拥有的 `available_models` 生成 `/` 下拉菜单项（如 `/gemini-web` 交互单选框、`/gemini-web-carbon`、`/gemini-web-neon`、`/gemini-web-hydrogen` 或账号实际拥有的 `2.5 Pro` 等模型，以及 `/gemini-web-off`），非 Ultra 账号绝不展示无法访问的冗余档位。
+   - 自动根据当前登录账号 `otAQ7b` 实时拥有的 `available_models` 生成 `/` 下拉菜单项（如 `/gemini-web` 交互单选框、`/gemini-web-carbon`、`/gemini-web-neon`、`/gemini-web-hydrogen`、`/gemini-web-helium` 或账号实际拥有的 `2.5 Pro` 等模型，以及 `/gemini-web-off`），非 Ultra 账号绝不展示无法访问的冗余档位。
 
 依赖要求：仅使用 Python 3 标准库。
 """
@@ -30,7 +30,7 @@ import i18n
 import model_bridge as mb
 
 PLUGIN_NAME = "agx-relay"
-PLUGIN_VERSION = "1.1.0"
+PLUGIN_VERSION = "1.2.0"
 
 _PLUGIN_LOGO_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
   <defs>
@@ -347,6 +347,14 @@ def build_account_relay_presets(state: dict[str, Any] | None = None) -> list[dic
                 "display": "4 Hydrogen",
                 "menu_label": "Gemini Web · 4 Hydrogen (Fast High)",
                 "short_desc": i18n.tr("Gemini Web · 4 Hydrogen (Fast High) — 切换当前会话走轻量 Subagent 省配额转发"),
+            },
+            {
+                "slug": "helium",
+                "model_arg": "helium",
+                "effort": "high",
+                "display": "Helium",
+                "menu_label": "Gemini Web · Helium (Fast High)",
+                "short_desc": i18n.tr("Gemini Web · Helium (Fast High) — 切换当前会话走轻量 Subagent 省配额转发"),
             },
         ]
     return presets
@@ -910,6 +918,19 @@ def _ensure_codex_mcp_server(codex_dir: Path | None = None, *, remove: bool = Fa
     return True
 
 
+def _prune_stale_relay_dropdowns(folder: Path, preset_slugs: set[str]) -> None:
+    """删除上一轮账号模型遗留的 `gemini-web-<slug>.md` 下拉命令（保留本次预设与 auto/off）。"""
+    if not folder.is_dir():
+        return
+    keep = {f"gemini-web-{slug}.md" for slug in preset_slugs} | {"gemini-web-auto.md", "gemini-web-off.md"}
+    for p in folder.glob("gemini-web*.md"):
+        if p.is_file() and p.name not in keep:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
 def install_cursor_relay(*, cursor_dir: Path | None = None, state: dict[str, Any] | None = None) -> list[Path]:
     """Install Cursor `~/.cursor/commands/gemini-web*.md`, sticky rule, and `mcpServers.agx`."""
     cur_dir = cursor_dir or (Path.home() / ".cursor")
@@ -920,6 +941,7 @@ def install_cursor_relay(*, cursor_dir: Path | None = None, state: dict[str, Any
 
     st = _load_effective_relay_state(state)
     presets = build_account_relay_presets(st)
+    _prune_stale_relay_dropdowns(cmds_dir, {p["slug"] for p in presets})
     written: list[Path] = []
     for p in presets:
         cp = cmds_dir / f"gemini-web-{p['slug']}.md"
@@ -969,6 +991,7 @@ def install_codex_relay(*, codex_dir: Path | None = None, state: dict[str, Any] 
     prompts_dir.mkdir(parents=True, exist_ok=True)
     st = _load_effective_relay_state(state)
     presets = build_account_relay_presets(st)
+    _prune_stale_relay_dropdowns(prompts_dir, {p["slug"] for p in presets})
     written: list[Path] = []
     for p in presets:
         cp = prompts_dir / f"gemini-web-{p['slug']}.md"
@@ -1043,6 +1066,7 @@ def install_opencode_relay(
 
     st = _load_effective_relay_state(state)
     presets = build_account_relay_presets(st)
+    _prune_stale_relay_dropdowns(cmds_dir, {p["slug"] for p in presets})
     written: list[Path] = []
 
     plugin_p = plugins_dir / "agx-relay.ts"

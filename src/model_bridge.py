@@ -3,7 +3,7 @@
 
 职责：
 1. 将 OpenAI (`/v1/models`, `/v1/chat/completions`, `/v1/responses`) 与 Anthropic (`/v1/messages`, `/v1/messages/count_tokens`)
-   协议转换为 `agx` 上游 BG3 流式对话引擎，让主流 IDE 与 Agent CLI 可直接在 `/model` 或底部模型选择器中切换 `4 Carbon` / `4 Neon` / `4 Hydrogen`。
+   协议转换为 `agx` 上游 BG3 流式对话引擎，让主流 IDE 与 Agent CLI 可直接在 `/model` 或底部模型选择器中切换 `4 Carbon` / `4 Neon` / `4 Hydrogen` / `Helium`。
 2. 提供带每轮随机隔离标签（nonce）的双向工具调用合成器（Tool-Call Synthesis），兼容 OpenAI `tool_calls`、
    OpenAI Responses `function_call`、Anthropic `tool_use` 与 Gemini/Vertex `functionCall`。
 3. 提供 `agx connect`（模型选择器配置生成与非破坏性注入/回滚）与 `agx launch`（零污染单会话接管 `agy` / `claude` / `codex` / `opencode` 的 `/model`）。
@@ -42,6 +42,7 @@ SELECTOR_PRIMARY_MODELS: tuple[tuple[str, str, str, str], ...] = (
     ("gemini-4-neon-xhigh", "Gemini 4 Neon · Extra High", "4 Neon coding flagship with Extra High reasoning", "MODE_CATEGORY_PRO"),
     ("gemini-4-neon", "Gemini 4 Neon (Pro)", "4 Neon high-speed coding & agentic model", "MODE_CATEGORY_PRO"),
     ("gemini-4-hydrogen", "Gemini 4 Hydrogen (Fast)", "4 Hydrogen low-latency execution model", "MODE_CATEGORY_FAST"),
+    ("gemini-helium", "Gemini Helium (Fast)", "Helium everyday fast model adapted from 4 Hydrogen", "MODE_CATEGORY_FAST"),
     ("gemini-auto", "Gemini Auto", "Automatic Gemini Web routing", "MODE_CATEGORY_AUTO"),
 )
 

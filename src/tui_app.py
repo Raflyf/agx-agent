@@ -58,7 +58,7 @@ SPINNER_FRAMES = ("✻", "✳", "✶", "✢", "·", "✢", "✶", "✳")
 
 TUI_SLASH_COMMANDS: tuple[tuple[str, str], ...] = (
     ("/help", "查看全屏 TUI 命令与快捷键说明"),
-    ("/model", "查看或热切模型（如 /model carbon / neon / hydrogen）"),
+    ("/model", "查看或热切模型（如 /model carbon / neon / hydrogen / helium）"),
     ("/m", "/model 的简写"),
     ("/effort", "查看或热切思考强度（auto/low/medium/high/max）"),
     ("/e", "/effort 的简写"),
@@ -3187,7 +3187,7 @@ class GeminiTuiApp:
             self.add_notice(
                 "TUI 交互命令与快捷键",
                 [
-                    "/m, /model [代号]        热切模型（如 /m carbon / neon / hydrogen / pro）",
+                    "/m, /model [代号]        热切模型（如 /m carbon / neon / hydrogen / helium / pro）",
                     "/account [名称|list|auto] 查看多账号池或切换当前 TUI 绑定账号槽位",
                     "/e, /effort [档位]       切换思考强度（auto / low / medium / high / max）",
                     "/think [模式]            切换思考展示并重绘（expanded / compact / off）",

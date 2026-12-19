@@ -359,13 +359,13 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "/m, /model [modèle]",
     "de": "/m, /model [Modell]"
   },
-  "/m, /model [代号]        热切模型（如 /m carbon / neon / hydrogen / pro）": {
-    "en": "/m, /model [alias]       Hot-switch model (e.g. /m carbon / neon / hydrogen / pro)",
-    "ja": "/m, /model [モデル名]    モデルを即時切替（例: /m carbon / neon / hydrogen / pro）",
-    "ko": "/m, /model [모델명]      모델 즉시 전환 (예: /m carbon / neon / hydrogen / pro)",
-    "es": "/m, /model [modelo]      Cambiar modelo en caliente (ej. /m carbon / neon / hydrogen / pro)",
-    "fr": "/m, /model [modèle]      Changer de modèle à chaud (ex. /m carbon / neon / hydrogen / pro)",
-    "de": "/m, /model [Modell]      Modell im Betrieb wechseln (z. B. /m carbon / neon / hydrogen / pro)"
+  "/m, /model [代号]        热切模型（如 /m carbon / neon / hydrogen / helium / pro）": {
+    "en": "/m, /model [alias]       Hot-switch model (e.g. /m carbon / neon / hydrogen / helium / pro)",
+    "ja": "/m, /model [モデル名]    モデルを即時切替（例: /m carbon / neon / hydrogen / helium / pro）",
+    "ko": "/m, /model [모델명]      모델 즉시 전환 (예: /m carbon / neon / hydrogen / helium / pro)",
+    "es": "/m, /model [modelo]      Cambiar modelo en caliente (ej. /m carbon / neon / hydrogen / helium / pro)",
+    "fr": "/m, /model [modèle]      Changer de modèle à chaud (ex. /m carbon / neon / hydrogen / helium / pro)",
+    "de": "/m, /model [Modell]      Modell im Betrieb wechseln (z. B. /m carbon / neon / hydrogen / helium / pro)"
   },
   "/markdown 的简写": {
     "en": "Shorthand for /markdown",
@@ -2269,13 +2269,13 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "Optionnel : changer ou remplacer l'intensité de réflexion (auto / low / medium / high / max)",
     "de": "Optional: Denkintensität wechseln oder überschreiben (auto / low / medium / high / max)"
   },
-  "可选：切换或覆盖本会话的 MCP 模型（carbon / neon / hydrogen / auto）": {
-    "en": "Optional: switch or override the MCP model for this session (carbon / neon / hydrogen / auto)",
-    "ja": "任意: このセッションの MCP モデルを切替・上書き（carbon / neon / hydrogen / auto）",
-    "ko": "선택: 현재 세션의 MCP 모델 전환 또는 재정의 (carbon / neon / hydrogen / auto)",
-    "es": "Opcional: cambiar o sobrescribir el modelo MCP de esta sesión (carbon / neon / hydrogen / auto)",
-    "fr": "Optionnel : changer ou remplacer le modèle MCP de cette session (carbon / neon / hydrogen / auto)",
-    "de": "Optional: MCP-Modell dieser Sitzung wechseln oder überschreiben (carbon / neon / hydrogen / auto)"
+  "可选：切换或覆盖本会话的 MCP 模型（carbon / neon / hydrogen / helium / auto）": {
+    "en": "Optional: switch or override the MCP model for this session (carbon / neon / hydrogen / helium / auto)",
+    "ja": "任意: このセッションの MCP モデルを切替・上書き（carbon / neon / hydrogen / helium / auto）",
+    "ko": "선택: 현재 세션의 MCP 모델 전환 또는 재정의 (carbon / neon / hydrogen / helium / auto)",
+    "es": "Opcional: cambiar o sobrescribir el modelo MCP de esta sesión (carbon / neon / hydrogen / helium / auto)",
+    "fr": "Optionnel : changer ou remplacer le modèle MCP de cette session (carbon / neon / hydrogen / helium / auto)",
+    "de": "Optional: MCP-Modell dieser Sitzung wechseln oder überschreiben (carbon / neon / hydrogen / helium / auto)"
   },
   "可选：同步更新该会话的持久转发开关状态": {
     "en": "Optional: also update the persistent relay toggle state for this session",
@@ -2341,13 +2341,13 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "Optionnel : enregistrer également comme modèle global par défaut",
     "de": "Optional: gleichzeitig als globale Standardmodellkonfiguration speichern"
   },
-  "可选：模型代号（carbon / neon / hydrogen / auto），默认沿用 agx 全局配置": {
-    "en": "Optional: model alias (`carbon` / `neon` / `hydrogen` / `auto`); defaults to agx global configuration",
-    "ja": "任意: モデル名（`carbon` / `neon` / `hydrogen` / `auto`）。既定は agx グローバル設定",
-    "ko": "선택: 모델 별칭 (`carbon` / `neon` / `hydrogen` / `auto`), 기본값은 agx 전역 설정",
-    "es": "Opcional: alias de modelo (`carbon` / `neon` / `hydrogen` / `auto`); por defecto usa la configuración global",
-    "fr": "Optionnel : alias du modèle (`carbon` / `neon` / `hydrogen` / `auto`) ; config globale agx par défaut",
-    "de": "Optional: Modell-Alias (`carbon` / `neon` / `hydrogen` / `auto`); Standard ist die globale agx-Konfiguration"
+  "可选：模型代号（carbon / neon / hydrogen / helium / auto），默认沿用 agx 全局配置": {
+    "en": "Optional: model alias (`carbon` / `neon` / `hydrogen` / `helium` / `auto`); defaults to agx global configuration",
+    "ja": "任意: モデル名（`carbon` / `neon` / `hydrogen` / `helium` / `auto`）。既定は agx グローバル設定",
+    "ko": "선택: 모델 별칭 (`carbon` / `neon` / `hydrogen` / `helium` / `auto`), 기본값은 agx 전역 설정",
+    "es": "Opcional: alias de modelo (`carbon` / `neon` / `hydrogen` / `helium` / `auto`); por defecto usa la configuración global",
+    "fr": "Optionnel : alias du modèle (`carbon` / `neon` / `hydrogen` / `helium` / `auto`) ; config globale agx par défaut",
+    "de": "Optional: Modell-Alias (`carbon` / `neon` / `hydrogen` / `helium` / `auto`); Standard ist die globale agx-Konfiguration"
   },
   "可选：清空已绑定的远端 conversation_id 以开启新上下文（保留当前所选模型）": {
     "en": "Optional: clear the bound remote `conversation_id` to start a fresh context (keeps selected model)",
@@ -2397,13 +2397,13 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "Optionnel : associer le `conversationId` du Subagent léger résident pour réutilisation aux tours suivants",
     "de": "Optional: `conversationId` des zuständigen leichtgewichtigen Subagents für Folgerunden speichern"
   },
-  "可选：续聊时热切换模型代号（carbon / neon / hydrogen / auto）": {
-    "en": "Optional: hot-switch model alias when continuing (`carbon` / `neon` / `hydrogen` / `auto`)",
-    "ja": "任意: 続行時にモデルを即時切替（`carbon` / `neon` / `hydrogen` / `auto`）",
-    "ko": "선택: 이어하기 시 모델 별칭 즉시 전환 (`carbon` / `neon` / `hydrogen` / `auto`)",
-    "es": "Opcional: cambiar modelo en caliente al continuar (`carbon` / `neon` / `hydrogen` / `auto`)",
-    "fr": "Optionnel : changer de modèle à chaud lors de la reprise (`carbon` / `neon` / `hydrogen` / `auto`)",
-    "de": "Optional: Modell beim Fortsetzen wechseln (`carbon` / `neon` / `hydrogen` / `auto`)"
+  "可选：续聊时热切换模型代号（carbon / neon / hydrogen / helium / auto）": {
+    "en": "Optional: hot-switch model alias when continuing (`carbon` / `neon` / `hydrogen` / `helium` / `auto`)",
+    "ja": "任意: 続行時にモデルを即時切替（`carbon` / `neon` / `hydrogen` / `helium` / `auto`）",
+    "ko": "선택: 이어하기 시 모델 별칭 즉시 전환 (`carbon` / `neon` / `hydrogen` / `helium` / `auto`)",
+    "es": "Opcional: cambiar modelo en caliente al continuar (`carbon` / `neon` / `hydrogen` / `helium` / `auto`)",
+    "fr": "Optionnel : changer de modèle à chaud lors de la reprise (`carbon` / `neon` / `hydrogen` / `helium` / `auto`)",
+    "de": "Optional: Modell beim Fortsetzen wechseln (`carbon` / `neon` / `hydrogen` / `helium` / `auto`)"
   },
   "可选：续聊时覆盖思考强度（auto / low / medium / high / max）": {
     "en": "Optional: override thinking effort when continuing (auto / low / medium / high / max)",
@@ -2421,13 +2421,13 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "Optionnel : conversation à reprendre (`c_xxx`, URL web ou lien partagé)",
     "de": "Optional: fortzusetzende Konversation (`c_xxx`, Web-URL oder Share-Link)"
   },
-  "可选：要切换的 MCP 模型（carbon / neon / hydrogen / auto / carbon-max / neon-xhigh 或 16 位 modeId）；省略时仅查询": {
-    "en": "Optional: MCP model to switch to (`carbon` / `neon` / `hydrogen` / `auto` / `carbon-max` / `neon-xhigh` or 16-hex `modeId`); omit to query only",
-    "ja": "任意: 切り替え先の MCP モデル（`carbon` / `neon` / `hydrogen` / `auto` / `carbon-max` / `neon-xhigh` または16桁 `modeId`）。省略時は照会のみ",
-    "ko": "선택: 전환할 MCP 모델 (`carbon` / `neon` / `hydrogen` / `auto` / `carbon-max` / `neon-xhigh` 또는 16자리 `modeId`); 생략 시 조회만 수행",
-    "es": "Opcional: modelo MCP a seleccionar (`carbon` / `neon` / `hydrogen` / `auto` / `carbon-max` / `neon-xhigh` o `modeId`); omitir para solo consultar",
-    "fr": "Optionnel : modèle MCP cible (`carbon` / `neon` / `hydrogen` / `auto` / `carbon-max` / `neon-xhigh` ou `modeId`) ; omettre pour consulter",
-    "de": "Optional: Ziel-MCP-Modell (`carbon` / `neon` / `hydrogen` / `auto` / `carbon-max` / `neon-xhigh` oder 16-Hex-`modeId`); ohne Angabe nur Abfrage"
+  "可选：要切换的 MCP 模型（carbon / neon / hydrogen / helium / auto / carbon-max / neon-xhigh 或 16 位 modeId）；省略时仅查询": {
+    "en": "Optional: MCP model to switch to (`carbon` / `neon` / `hydrogen` / `helium` / `auto` / `carbon-max` / `neon-xhigh` or 16-hex `modeId`); omit to query only",
+    "ja": "任意: 切り替え先の MCP モデル（`carbon` / `neon` / `hydrogen` / `helium` / `auto` / `carbon-max` / `neon-xhigh` または16桁 `modeId`）。省略時は照会のみ",
+    "ko": "선택: 전환할 MCP 모델 (`carbon` / `neon` / `hydrogen` / `helium` / `auto` / `carbon-max` / `neon-xhigh` 또는 16자리 `modeId`); 생략 시 조회만 수행",
+    "es": "Opcional: modelo MCP a seleccionar (`carbon` / `neon` / `hydrogen` / `helium` / `auto` / `carbon-max` / `neon-xhigh` o `modeId`); omitir para solo consultar",
+    "fr": "Optionnel : modèle MCP cible (`carbon` / `neon` / `hydrogen` / `helium` / `auto` / `carbon-max` / `neon-xhigh` ou `modeId`) ; omettre pour consulter",
+    "de": "Optional: Ziel-MCP-Modell (`carbon` / `neon` / `hydrogen` / `helium` / `auto` / `carbon-max` / `neon-xhigh` oder 16-Hex-`modeId`); ohne Angabe nur Abfrage"
   },
   "可选：要切换的思考强度（auto / low / medium / high / max）": {
     "en": "Optional: thinking effort to set (auto / low / medium / high / max)",
@@ -2699,13 +2699,13 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "Tableau ordonné des réponses au questionnaire 151",
     "de": "Geordnete Antwortliste für den 151-Fragebogen"
   },
-  "在 Gemini MCP 转发通道内部列出可选模型（4 Carbon / 4 Neon / 4 Hydrogen / Auto）、热切换当前会话或全局的 MCP 模型与思考强度（auto..max）、开启/关闭持久转发态或重置远端会话上下文。": {
-    "en": "List selectable models (`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Auto`) inside the Gemini MCP relay, hot-switch session or global MCP model & thinking effort (`auto..max`), toggle persistent Subagent forwarding, or reset remote conversation context.",
-    "ja": "Gemini MCP 転送チャネル内の選択可能モデル（`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Auto`）の一覧表示、セッションまたはグローバルのモデル・思考強度（`auto..max`）の即時切替、永続転送のオン/オフ、リモート会話文脈のリセットを行います。",
-    "ko": "Gemini MCP 전달 채널 내 선택 가능 모델(`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Auto`) 조회, 현재 세션 또는 전역 MCP 모델·사고 강도(`auto..max`) 즉시 전환, 영구 전달 상태 온/오프 및 원격 대화 컨텍스트 초기화를 수행합니다.",
-    "es": "Lista los modelos disponibles en el canal MCP de Gemini (`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Auto`), cambia en caliente el modelo e intensidad (`auto..max`) de la sesión o global, activa/desactiva el reenvío o reinicia el contexto remoto.",
-    "fr": "Liste les modèles disponibles dans le relais Gemini MCP (`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Auto`), change à chaud le modèle et l'effort (`auto..max`), active/désactive le relais persistant ou réinitialise le contexte distant.",
-    "de": "Listet verfügbare Modelle im Gemini-MCP-Relay (`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Auto`), wechselt Sitzungs- oder globales Modell & Effort (`auto..max`), schaltet das persistente Relay um oder setzt den Remote-Kontext zurück."
+  "在 Gemini MCP 转发通道内部列出可选模型（4 Carbon / 4 Neon / 4 Hydrogen / Helium / Auto）、热切换当前会话或全局的 MCP 模型与思考强度（auto..max）、开启/关闭持久转发态或重置远端会话上下文。": {
+    "en": "List selectable models (`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Helium` / `Auto`) inside the Gemini MCP relay, hot-switch session or global MCP model & thinking effort (`auto..max`), toggle persistent Subagent forwarding, or reset remote conversation context.",
+    "ja": "Gemini MCP 転送チャネル内の選択可能モデル（`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Helium` / `Auto`）の一覧表示、セッションまたはグローバルのモデル・思考強度（`auto..max`）の即時切替、永続転送のオン/オフ、リモート会話文脈のリセットを行います。",
+    "ko": "Gemini MCP 전달 채널 내 선택 가능 모델(`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Helium` / `Auto`) 조회, 현재 세션 또는 전역 MCP 모델·사고 강도(`auto..max`) 즉시 전환, 영구 전달 상태 온/오프 및 원격 대화 컨텍스트 초기화를 수행합니다.",
+    "es": "Lista los modelos disponibles en el canal MCP de Gemini (`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Helium` / `Auto`), cambia en caliente el modelo e intensidad (`auto..max`) de la sesión o global, activa/desactiva el reenvío o reinicia el contexto remoto.",
+    "fr": "Liste les modèles disponibles dans le relais Gemini MCP (`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Helium` / `Auto`), change à chaud le modèle et l'effort (`auto..max`), active/désactive le relais persistant ou réinitialise le contexte distant.",
+    "de": "Listet verfügbare Modelle im Gemini-MCP-Relay (`4 Carbon` / `4 Neon` / `4 Hydrogen` / `Helium` / `Auto`), wechselt Sitzungs- oder globales Modell & Effort (`auto..max`), schaltet das persistente Relay um oder setzt den Remote-Kontext zurück."
   },
   "在输出中展示完整明文本地网关 API Key": {
     "en": "Show unmasked plaintext local gateway API key in output",
@@ -4827,15 +4827,15 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "Voir ou changer à chaud l'intensité de réflexion (auto/low/medium/high/max)",
     "de": "Denkintensität anzeigen oder im Betrieb wechseln (auto/low/medium/high/max)"
   },
-  "查看或热切模型（如 /m carbon、/m neon、/m hydrogen）": {
-    "en": "View or hot-switch model (e.g. `/m carbon`, `/m neon`, `/m hydrogen`)",
+  "查看或热切模型（如 /m carbon、/m neon、/m hydrogen、/m helium）": {
+    "en": "View or hot-switch model (e.g. `/m carbon`, `/m neon`, `/m hydrogen`, `/m helium`)",
     "ja": "モデルを表示・即時切替（例: `/m carbon`・`/m neon`・`/m hydrogen`）",
-    "ko": "모델 확인 또는 즉시 전환 (예: `/m carbon`, `/m neon`, `/m hydrogen`)",
-    "es": "Ver o cambiar modelo en caliente (ej. `/m carbon`, `/m neon`, `/m hydrogen`)",
-    "fr": "Voir ou changer de modèle à chaud (ex. `/m carbon`, `/m neon`, `/m hydrogen`)",
-    "de": "Modell anzeigen oder wechseln (z. B. `/m carbon`, `/m neon`, `/m hydrogen`)"
+    "ko": "모델 확인 또는 즉시 전환 (예: `/m carbon`, `/m neon`, `/m hydrogen`, `/m helium`)",
+    "es": "Ver o cambiar modelo en caliente (ej. `/m carbon`, `/m neon`, `/m hydrogen`, `/m helium`)",
+    "fr": "Voir ou changer de modèle à chaud (ex. `/m carbon`, `/m neon`, `/m hydrogen`, `/m helium`)",
+    "de": "Modell anzeigen oder wechseln (z. B. `/m carbon`, `/m neon`, `/m hydrogen`, `/m helium`)"
   },
-  "查看或热切模型（如 /model carbon / neon / hydrogen）": {
+  "查看或热切模型（如 /model carbon / neon / hydrogen / helium）": {
     "en": "View or hot-switch model (e.g. `/model carbon / neon / hydrogen`)",
     "ja": "モデルを表示・即時切替（例: `/model carbon / neon / hydrogen`）",
     "ko": "모델 확인 또는 즉시 전환 (예: `/model carbon / neon / hydrogen`)",
@@ -4950,7 +4950,7 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "Extrait `Copy as fetch` détecté (sans cookies dans Chrome). Choisissez `Copy -> Copy as cURL` ou `Copy as fetch (Node.js)`.",
     "de": "`Copy as fetch` erkannt (enthält in Chrome keine Cookies). Bitte `Copy -> Copy as cURL` oder `Copy as fetch (Node.js)` wählen."
   },
-  "模型代号(如 carbon/neon/hydrogen)、类别(auto/fast/thinking/pro/ultra)或 16 位 modeId": {
+  "模型代号(如 carbon/neon/hydrogen/helium)、类别(auto/fast/thinking/pro/ultra)或 16 位 modeId": {
     "en": "Model alias (e.g. `carbon`/`neon`/`hydrogen`), tier (`auto`/`fast`/`thinking`/`pro`/`ultra`), or 16-hex `modeId`",
     "ja": "モデル名（例: `carbon`/`neon`/`hydrogen`）、カテゴリ（`auto`/`fast`/`thinking`/`pro`/`ultra`）、または16桁 `modeId`",
     "ko": "모델 별칭(예: `carbon`/`neon`/`hydrogen`), 등급(`auto`/`fast`/`thinking`/`pro`/`ultra`) 또는 16자리 `modeId`",
@@ -6291,7 +6291,7 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "fr": "Intensité de réflexion par défaut (auto/low/medium/high/max)",
     "de": "Standard-Denkintensität (auto/low/medium/high/max)"
   },
-  "默认模型代号(如 carbon/neon/hydrogen)、类别或 16 位 modeId": {
+  "默认模型代号(如 carbon/neon/hydrogen/helium)、类别或 16 位 modeId": {
     "en": "Default model alias (e.g. `carbon`/`neon`/`hydrogen`), tier, or 16-hex `modeId`",
     "ja": "既定のモデル名（例: `carbon`/`neon`/`hydrogen`）、カテゴリ、または16桁 `modeId`",
     "ko": "기본 모델 별칭(예: `carbon`/`neon`/`hydrogen`), 등급 또는 16자리 `modeId`",
@@ -7530,7 +7530,7 @@ TEMPLATE_CATALOG: dict[str, dict[str, str]] = {
     "fr": "{0}      Changer le sous-mode Agent (auto / remy / janus / vesper / chat)",
     "de": "{0}      Agent-Untermodus wechseln (auto / remy / janus / vesper / chat)"
   },
-  "{0}      查看或热切模型（如 /m carbon、/m neon、/m hydrogen）": {
+  "{0}      查看或热切模型（如 /m carbon、/m neon、/m hydrogen、/m helium）": {
     "en": "{0}      View or hot-switch model (e.g. /m carbon, /m neon, /m hydrogen)",
     "ja": "{0}      モデルを表示・即時切替（例: /m carbon, /m neon, /m hydrogen）",
     "ko": "{0}      모델 확인 또는 즉시 전환 (예: /m carbon, /m neon, /m hydrogen)",
@@ -10540,6 +10540,14 @@ TEMPLATE_CATALOG: dict[str, dict[str, str]] = {
     "es": "Buscar: {0}",
     "fr": "Rechercher : {0}",
     "de": "Suche: {0}"
+  },
+  "同步未取得登录态（Cookie 可能已过期）；已保留上次有效会话缓存，请先运行 `agx login` 重新登录后再同步。": {
+    "en": "Sync did not obtain a logged-in session (cookie may have expired); previous valid session cache was preserved. Run `agx login` to sign in again, then sync.",
+    "ja": "同期でログイン状態を取得できませんでした（Cookie の期限切れの可能性）。前回の有効なセッションキャッシュは保持されています。`agx login` で再ログインしてから同期してください。",
+    "ko": "동기화에서 로그인 상태를 얻지 못했습니다(Cookie가 만료되었을 수 있음). 이전 유효 세션 캐시는 보존되었습니다. `agx login`으로 다시 로그인한 뒤 동기화하세요.",
+    "es": "La sincronización no obtuvo una sesión iniciada (la cookie puede haber caducado); se conservó la caché de la última sesión válida. Ejecuta `agx login` para iniciar sesión de nuevo y vuelve a sincronizar.",
+    "fr": "La synchronisation n'a pas obtenu de session connectée (le cookie a peut-être expiré) ; le cache de la dernière session valide a été conservé. Lancez `agx login` pour vous reconnecter, puis relancez la synchronisation.",
+    "de": "Die Synchronisierung hat keine angemeldete Sitzung erhalten (Cookie möglicherweise abgelaufen); der letzte gültige Sitzungscache wurde beibehalten. Führe `agx login` aus, melde dich erneut an und synchronisiere dann."
   }
 }
 

@@ -3,7 +3,7 @@
   <br/>
   <h1>agx-agent</h1>
   <p><strong>Autonomous Gemini Web Agent + Local MCP &amp; Workspace Bridge</strong></p>
-  <p>Connect your Google Gemini Web session (<code>4 Neon</code>, <code>4 Hydrogen</code>, <code>4 Carbon</code>) to local workspace tools, MCP servers (<code>snapgentV4</code>, <code>context7</code>, <code>scrapling</code>, <code>context-mode</code>, <code>serena</code>, <code>fast</code>), global rules/skills, Antigravity/Claude Code subagent relays, and a Tri-Protocol Gateway.</p>
+  <p>Connect your Google Gemini Web session (<code>4 Neon</code>, <code>Helium</code>, <code>4 Hydrogen</code>, <code>4 Carbon</code>) to local workspace tools, MCP servers (<code>snapgentV4</code>, <code>context7</code>, <code>scrapling</code>, <code>context-mode</code>, <code>serena</code>, <code>fast</code>), global rules/skills, Antigravity/Claude Code subagent relays, and a Tri-Protocol Gateway.</p>
 </div>
 
 ---
@@ -73,7 +73,7 @@ agx snapgent --cwd D:\path\to\project "Inspect the repo, fix the failing tests, 
 
 Useful flags:
 - `--cwd <path>`: Target workspace directory (write operations stay contained here; disk reads work across `C:/` and `D:/`).
-- `-m neon|hydrogen|auto`: Override active Gemini Web model.
+- `-m neon|helium|hydrogen|auto`: Override active Gemini Web model.
 - `-c <c_xxx>`: Resume an existing Gemini Web conversation ID.
 - `--max-steps 25`: Max tool-calling rounds (default `15`).
 - `--all-global-mcps`: Also load global/plugin MCP configs from `~/.gemini/config/`, `~/.gemini/antigravity/`, `~/.claude.json`.
@@ -90,8 +90,8 @@ Generate account-tailored `/gemini-web*` slash commands, lightweight `flash_lite
 agx mcp-agent install
 ```
 
-- `/gemini-web`: Interactive model picker (`4 Carbon`, `4 Neon`, `4 Hydrogen`, `Auto`, `Off`).
-- `/gemini-web-neon <task>` / `/gemini-web-hydrogen <task>`: Enables smart sticky Gemini Web relay (`Smart Complexity Routing`): trivial/localized edits &amp; everyday quick Q&amp;A run directly on the host for instant response, while analysis, audits, architecture, refactoring, multi-file builds, and complex debugging route to `agx_snapgent_run` / `agx_relay_chat` with post-write verification &amp; Host Orchestrator Triage until `/gemini-web-off`.
+- `/gemini-web`: Interactive model picker (`4 Carbon`, `4 Neon`, `Helium`, `4 Hydrogen`, `Auto`, `Off`).
+- `/gemini-web-neon <task>` / `/gemini-web-helium <task>` / `/gemini-web-hydrogen <task>`: Enables smart sticky Gemini Web relay (`Smart Complexity Routing`): trivial/localized edits &amp; everyday quick Q&amp;A run directly on the host for instant response, while analysis, audits, architecture, refactoring, multi-file builds, and complex debugging route to `agx_snapgent_run` / `agx_relay_chat` with post-write verification &amp; Host Orchestrator Triage until `/gemini-web-off`.
 - `/gemini-web-off`: Disable relay forwarding and return directly to the host model.
 - **Auto-start / auto-stop gateway:** When any harness starts `agx mcp-serve`, the local Tri-Protocol Gateway starts automatically via PID leases and exits automatically once all connected harnesses close or are terminated.
 

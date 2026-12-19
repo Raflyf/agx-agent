@@ -323,6 +323,78 @@ def _is_linux_sandbox_crash(stderr_text: str) -> bool:
     )
 
 
+def _win32_pid_listening_on_port(port: int) -> int | None:
+    """Return the Windows PID holding the LISTENING TCP socket on `port` (the relaunched Chrome browser process)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        netstat = subprocess.run(
+            ["netstat", "-ano", "-p", "tcp"],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    suffix = f":{int(port)}"
+    for raw_line in netstat.stdout.decode("utf-8", errors="replace").splitlines():
+        parts = raw_line.split()
+        if len(parts) < 5 or parts[0].upper() != "TCP" or parts[3].upper() != "LISTENING":
+            continue
+        local = parts[1]
+        if not local.endswith(suffix):
+            continue
+        if local[: -len(suffix)].strip("[]") not in ("127.0.0.1", "0.0.0.0", "::", "::1"):
+            continue
+        if parts[4].isdigit():
+            return int(parts[4])
+    return None
+
+
+class _DetachedBrowserProc:
+    """Popen-like liveness facade for the browser Chrome relaunches away from its launcher process."""
+
+    def __init__(self, pid: int, launcher: subprocess.Popen[Any] | None = None) -> None:
+        self.pid = int(pid)
+        self._returncode: int | None = None
+        self._agx_stderr_file = getattr(launcher, "_agx_stderr_file", None)
+
+    def poll(self) -> int | None:
+        if self._returncode is not None:
+            return self._returncode
+        if sys.platform != "win32":
+            return None
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            k32 = ctypes.windll.kernel32
+            open_process = k32.OpenProcess
+            open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            open_process.restype = wintypes.HANDLE
+            get_exit_code = k32.GetExitCodeProcess
+            get_exit_code.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            get_exit_code.restype = wintypes.BOOL
+            close_h = k32.CloseHandle
+            close_h.argtypes = [wintypes.HANDLE]
+            close_h.restype = wintypes.BOOL
+
+            h_proc = open_process(0x1000, False, self.pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h_proc:
+                self._returncode = 0
+                return self._returncode
+            try:
+                code = wintypes.DWORD(0)
+                if get_exit_code(h_proc, ctypes.byref(code)) and code.value != 259:  # STILL_ACTIVE
+                    self._returncode = int(code.value)
+                    return self._returncode
+                return None
+            finally:
+                close_h(h_proc)
+        except Exception:  # noqa: BLE001
+            return None
+
+
 def _wait_for_devtools_active_port(
     proc: subprocess.Popen[Any],
     profile_dir: Path,
@@ -332,6 +404,10 @@ def _wait_for_devtools_active_port(
     port_file = profile_dir / "DevToolsActivePort"
     deadline = time.monotonic() + max(0.5, float(timeout))
     last_err: Exception | None = None
+    # 新版 Chrome 在 Windows 上启动后会重新拉起真实浏览器进程并让原 launcher 以 exit=0 提前退出；
+    # 收到退出信号后仍给分离出的浏览器进程一个写端口文件的宽限期，而不是立刻判死。
+    launcher_exit_grace = 8.0 if sys.platform == "win32" else 0.0
+    exited_at: float | None = None
 
     while time.monotonic() < deadline:
         if port_file.is_file():
@@ -340,14 +416,18 @@ def _wait_for_devtools_active_port(
                 return _parse_devtools_active_port(content)
             except (OSError, ValueError) as exc:
                 last_err = exc
+        now = time.monotonic()
         if proc.poll() is not None:
-            err_tail = _read_cdp_stderr_tail(profile_dir)
-            reason_suffix = f" [stderr: {err_tail}]" if err_tail else "（可能同一 Profile 已被其他浏览器占用）"
-            raise RuntimeError(
-                i18n.tr(
-                    f"CDP 浏览器进程提前退出 (exit={proc.returncode})，未能生成有效的 DevToolsActivePort{reason_suffix}。"
+            if exited_at is None:
+                exited_at = now
+            if now - exited_at >= launcher_exit_grace:
+                err_tail = _read_cdp_stderr_tail(profile_dir)
+                reason_suffix = f" [stderr: {err_tail}]" if err_tail else "（可能同一 Profile 已被其他浏览器占用）"
+                raise RuntimeError(
+                    i18n.tr(
+                        f"CDP 浏览器进程提前退出 (exit={proc.returncode})，未能生成有效的 DevToolsActivePort{reason_suffix}。"
+                    )
                 )
-            )
         time.sleep(0.05)
 
     detail = f" ({last_err})" if last_err else ""
@@ -989,7 +1069,7 @@ def _cleanup_proc_stderr_file(proc: subprocess.Popen[Any] | None) -> None:
 
 
 def _terminate_browser_process(
-    proc: subprocess.Popen[Any] | None,
+    proc: subprocess.Popen[Any] | _DetachedBrowserProc | None,
     ws: _CdpWebSocket | None = None,
 ) -> None:
     """可靠关闭 CDP 连接并回收整个浏览器进程树（优先等待 Browser.close 刷盘 Cookie，超时再强杀）。"""
@@ -1011,12 +1091,30 @@ def _terminate_browser_process(
 
     # 真实浏览器收到 Browser.close 后需约 30~300ms 将 Network Service 内存 Cookie 刷入 SQLite；
     # 若立即发送 SIGTERM 会腰斩 Linux Chromium 的异步 FlushStore 导致新登录/轮换 Cookie 丢失。
-    if browser_close_sent and type(proc) is subprocess.Popen:
+    if browser_close_sent and type(proc) in (subprocess.Popen, _DetachedBrowserProc):
         grace_deadline = time.monotonic() + 1.5
         while time.monotonic() < grace_deadline:
             if proc.poll() is not None:
                 break
             time.sleep(0.02)
+
+    if sys.platform == "win32" and isinstance(proc, _DetachedBrowserProc):
+        # Chrome 自重启后真实浏览器跑到新 PID 上：Browser.close 已发过，仍在跑就按该 PID 整树回收。
+        if proc.poll() is None:
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    capture_output=True,
+                    timeout=5,
+                    check=False,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            reap_deadline = time.monotonic() + 2.0
+            while time.monotonic() < reap_deadline and proc.poll() is None:
+                time.sleep(0.02)
+        _cleanup_proc_stderr_file(proc)
+        return
 
     # Windows 下优先通过内核 Job Object 同步回收全部子孙进程并等待 ActiveProcesses == 0，
     # 彻底消除 TerminateProcess/taskkill 异步退出导致的 NTFS WinError 32 文件句柄占用。
@@ -1198,6 +1296,7 @@ def _harvest_cdp_session(
     overall_deadline = time.monotonic() + total_budget
 
     proc: subprocess.Popen[Any] | None = None
+    browser_proc: Any = None
     ws: _CdpWebSocket | None = None
     try:
         used_no_sandbox = _linux_needs_no_sandbox_upfront()
@@ -1208,6 +1307,7 @@ def _harvest_cdp_session(
             target_url=GEMINI_APP_URL,
             no_sandbox=used_no_sandbox,
         )
+        browser_proc = proc
         try:
             port, _ws_browser_path = _wait_for_devtools_active_port(
                 proc,
@@ -1229,6 +1329,7 @@ def _harvest_cdp_session(
                     target_url=GEMINI_APP_URL,
                     no_sandbox=True,
                 )
+                browser_proc = proc
                 retry_budget = max(1.0, min(startup_budget, overall_deadline - time.monotonic()))
                 port, _ws_browser_path = _wait_for_devtools_active_port(
                     proc,
@@ -1237,10 +1338,15 @@ def _harvest_cdp_session(
                 )
             else:
                 raise
+        if sys.platform == "win32":
+            # Chrome 可能已通过自重启把浏览器挪到新 PID（原 launcher 退出）——改盯真正持有调试端口的进程。
+            listen_pid = _win32_pid_listening_on_port(port)
+            if listen_pid and listen_pid != proc.pid:
+                browser_proc = _DetachedBrowserProc(listen_pid, launcher=proc)
         rem_for_target = max(1.0, min(15.0, overall_deadline - time.monotonic()))
         page_ws_url = _discover_page_ws_url(
             port,
-            proc=proc,
+            proc=browser_proc,
             target_url=GEMINI_APP_URL,
             timeout=rem_for_target,
         )
@@ -1249,14 +1355,14 @@ def _harvest_cdp_session(
         jar, ws = _poll_cookies_until_ready(
             ws=ws,
             port=port,
-            proc=proc,
+            proc=browser_proc,
             headless=headless,
             timeout=rem_for_poll,
         )
         cookie_str = "; ".join(f"{k}={v}" for k, v in jar.items())
         return cookie_str, detected_name, eff_prof
     finally:
-        _terminate_browser_process(proc, ws=ws)
+        _terminate_browser_process(browser_proc or proc, ws=ws)
 
 
 def _restore_file_bytes(path: Path, orig_bytes: bytes | None) -> None:

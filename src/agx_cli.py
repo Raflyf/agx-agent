@@ -3002,7 +3002,7 @@ def find_model_record(
 
 
 def model_display_name_from_record(rec: dict[str, Any]) -> str:
-    """提取适合展示的真实模型名称（如 4 Carbon / 4 Neon / 4 Hydrogen / Auto）。"""
+    """提取适合展示的真实模型名称（如 4 Carbon / 4 Neon / 4 Hydrogen / Helium / Auto）。"""
     title = str(rec.get("title", "") or "").strip()
     desc = str(rec.get("description", "") or "").strip()
     if desc and len(desc) <= 24 and "." not in desc and title and title.lower() in desc.lower():
@@ -3071,7 +3071,7 @@ def resolve_model_spec(
     mode_id_override: str,
     state: dict[str, Any],
 ) -> tuple[str, int, str]:
-    """将模型别名、真实代号（如 carbon/neon/hydrogen）、枚举名、或 16 位 hex ID 解析为 (类别枚举, 类别整数, modeId)。"""
+    """将模型别名、真实代号（如 carbon/neon/hydrogen/helium）、枚举名、或 16 位 hex ID 解析为 (类别枚举, 类别整数, modeId)。"""
     raw = (model_input or "").strip()
     if raw.lower() in ("auto-best", "best"):
         raw, _ = pick_best_account_model(state)
@@ -3170,7 +3170,7 @@ def resolve_model_spec(
                 break
         return cat_enum, cat_num, norm_id
 
-    # 动态匹配 available_models（精确 title / description 归一化匹配 -> 唯一词元匹配，兼容 carbon/neon/hydrogen 等）
+    # 动态匹配 available_models（精确 title / description 归一化匹配 -> 唯一词元匹配，兼容 carbon/neon/hydrogen/helium 等）
     def _match_record_to_tuple(matched_item: dict[str, Any]) -> tuple[str, int, str]:
         matched_id = override_id or str(matched_item.get("id", "")).strip()
         item_cat = str(matched_item.get("mode_category", "")).strip()
@@ -3204,6 +3204,21 @@ def resolve_model_spec(
     if len(token_matches) == 1:
         return _match_record_to_tuple(token_matches[0])
 
+    # 带家族前缀写法（gemini-helium / gemini-4-helium / 4-helium / gemini-pro）剥前缀后再匹配一次实时模型表，命中真实 modeId
+    if lower_key.startswith(("gemini-", "4-")):
+        inner_key = lower_key.removeprefix("gemini-")
+        stripped_keys: list[str] = []
+        if inner_key.startswith("4-"):
+            stripped_keys.append(inner_key[len("4-") :])
+        stripped_keys.append(inner_key)
+        for cand_key in stripped_keys:
+            if not cand_key or cand_key == lower_key:
+                continue
+            try:
+                return resolve_model_spec(cand_key, override_id, state)
+            except ValueError:
+                continue
+
     # 当尚未同步 available_models（冷启动或无登录探活）时，为常见代号提供标准类别回退
     fallback_cat = {
         "carbon": "ultra",
@@ -3215,6 +3230,10 @@ def resolve_model_spec(
         "hydrogen": "fast",
         "4-hydrogen": "fast",
         "gemini-4-hydrogen": "fast",
+        "helium": "fast",
+        "4-helium": "fast",
+        "gemini-helium": "fast",
+        "gemini-4-helium": "fast",
     }.get(lower_key)
     if fallback_cat and fallback_cat in MODE_CATEGORY_SPECS:
         cat_enum, cat_num = MODE_CATEGORY_SPECS[fallback_cat]
@@ -3422,6 +3441,14 @@ def perform_sync(
     }
     if detected_gql_sig:
         state["gql_sub_signature"] = detected_gql_sig
+    if not logged_in and bool(prev.get("logged_in")) and not allow_unauth:
+        # 未登录响应（Cookie 过期/被 Google 登出）绝不能覆盖上次有效的登录态与实时模型缓存；
+        # 拒绝落盘并保留原缓存，提示重新登录（避免 `agx sync` 把可用模型表清空成访客快照）。
+        raise RuntimeError(
+            i18n.tr(
+                "同步未取得登录态（Cookie 可能已过期）；已保留上次有效会话缓存，请先运行 `agx login` 重新登录后再同步。"
+            )
+        )
     if is_root_state:
         with _state_flock():
             latest_prev = load_state() or prev
@@ -8621,7 +8648,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def cmd_models(args: argparse.Namespace) -> int:
-    """查看实时账号可用模型（如 4 Carbon / 4 Neon / 4 Hydrogen）、默认配置与全部参数表。"""
+    """查看实时账号可用模型（如 4 Carbon / 4 Neon / 4 Hydrogen / Helium）、默认配置与全部参数表。"""
     import account_pool as _ap
 
     pal = get_palette(args)
@@ -9705,7 +9732,7 @@ class ReplSession:
     def _print_help(self) -> None:
         pal = self.pal
         print(pal.header("交互命令与快捷键"))
-        print(f"  {pal.accent('/m, /model [代号]')}      {i18n.tr('查看或热切模型（如 /m carbon、/m neon、/m hydrogen）')}")
+        print(f"  {pal.accent('/m, /model [代号]')}      {i18n.tr('查看或热切模型（如 /m carbon、/m neon、/m hydrogen、/m helium）')}")
         print(f"  {pal.accent('/e, /effort [档位]')}     {i18n.tr('切换思考强度（auto / low / medium / high / max）')}")
         print(f"  {pal.accent('/think [模式]')}          {i18n.tr('切换思考过程显示（expanded / compact / off）')}")
         print(f"  {pal.accent('/md, /markdown [模式]')}  {i18n.tr('切换去 Markdown 策略（auto / plain / raw）')}")
@@ -10525,7 +10552,7 @@ def _add_chat_runtime_options(subparser: argparse.ArgumentParser) -> None:
         "--mode-category",
         dest="model",
         default=None,
-        help="模型代号(如 carbon/neon/hydrogen)、类别(auto/fast/thinking/pro/ultra)或 16 位 modeId",
+        help="模型代号(如 carbon/neon/hydrogen/helium)、类别(auto/fast/thinking/pro/ultra)或 16 位 modeId",
     )
     subparser.add_argument("--mode-id", default=None, help="显式指定 16 位十六进制 requestedModeId")
     subparser.add_argument(
@@ -10725,7 +10752,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_models.set_defaults(func=cmd_models)
 
     p_use = sub.add_parser("use", help="设置或重置默认的模型、effort、传输模式与 Agent 模式")
-    p_use.add_argument("-m", "--model", "--mode-category", dest="model", default=None, help="默认模型代号(如 carbon/neon/hydrogen)、类别或 16 位 modeId")
+    p_use.add_argument("-m", "--model", "--mode-category", dest="model", default=None, help="默认模型代号(如 carbon/neon/hydrogen/helium)、类别或 16 位 modeId")
     p_use.add_argument("--mode-id", default=None, help="默认 16 位十六进制 modeId（传 auto/clear 可清除）")
     p_use.add_argument("-e", "--effort", "--thinking-level", dest="effort", default=None, help="默认思考强度 (auto/low/medium/high/max)")
     p_use.add_argument("--mode", choices=("http", "webchannel"), default=None, help="默认传输模式")
@@ -10865,7 +10892,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_snap = sub.add_parser("snapgent", help="Run Gemini Web with snapgentV4 MCP tools (vscode_mcp.exe, C:/D: read, skills, rules)")
     p_snap.add_argument("prompt", help="Task or prompt for Gemini Web + snapgent tools")
     p_snap.add_argument("--cwd", default="", help="Workspace directory (default: current directory)")
-    p_snap.add_argument("-m", "--model", default=None, help="Model alias (neon / hydrogen / auto)")
+    p_snap.add_argument("-m", "--model", default=None, help="Model alias (neon / hydrogen / helium / auto)")
     p_snap.add_argument("--effort", default=None, help="Thinking effort (auto / low / medium / high / max)")
     p_snap.add_argument("-c", "--conversation", default="", help="Resume existing Gemini Web conversation ID (c_xxx)")
     p_snap.add_argument("--max-steps", type=int, default=15, help="Max tool-calling rounds (default: 15)")

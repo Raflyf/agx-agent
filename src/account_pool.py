@@ -210,6 +210,10 @@ _EXPLICIT_MODEL_TO_CATEGORY: dict[str, str] = {
     "4-hydrogen": "MODE_CATEGORY_FAST",
     "gemini-hydrogen": "MODE_CATEGORY_FAST",
     "gemini-4-hydrogen": "MODE_CATEGORY_FAST",
+    "helium": "MODE_CATEGORY_FAST",
+    "4-helium": "MODE_CATEGORY_FAST",
+    "gemini-helium": "MODE_CATEGORY_FAST",
+    "gemini-4-helium": "MODE_CATEGORY_FAST",
     "flash": "MODE_CATEGORY_FAST",
     "gemini-flash": "MODE_CATEGORY_FAST",
     "gemini-1.5-flash": "MODE_CATEGORY_FAST",
@@ -1411,7 +1415,7 @@ def _infer_record_category(rec: dict[str, Any]) -> str:
         return "MODE_CATEGORY_PRO"
     if "thinking" in tokens:
         return "MODE_CATEGORY_THINKING"
-    if "hydrogen" in tokens or "fast" in tokens or "flash" in tokens:
+    if "hydrogen" in tokens or "helium" in tokens or "fast" in tokens or "flash" in tokens:
         return "MODE_CATEGORY_FAST"
     if "auto" in tokens:
         return "MODE_CATEGORY_AUTO"
@@ -1520,7 +1524,7 @@ def _resolve_requested_target_category(base_low: str) -> str | None:
         return "MODE_CATEGORY_FAST_DYNAMIC_THINKING"
     if "thinking" in token_set:
         return "MODE_CATEGORY_THINKING"
-    if "hydrogen" in token_set or "flash" in token_set or "fast" in token_set:
+    if "hydrogen" in token_set or "helium" in token_set or "flash" in token_set or "fast" in token_set:
         return "MODE_CATEGORY_FAST"
 
     # 调用 agx_cli.resolve_model_spec 并传入空字典 `{}`（阻断单账号静默降级逻辑）

@@ -1765,7 +1765,9 @@ def refresh_installed_relay_assets(state: dict[str, Any] | None = None) -> list[
         except Exception:  # noqa: BLE001
             pass
     oc_dir = _opencode_config_dir()
-    if (oc_dir / "commands" / "gemini-web.md").is_file():
+    oc_commands_dir = oc_dir / "commands"
+    oc_installed = (oc_dir / "plugins" / "agx-relay.ts").is_file() or any(oc_commands_dir.glob("gemini-web*.md"))
+    if oc_installed:
         try:
             install_opencode_relay(state=st)
             updated.append("OpenCode")

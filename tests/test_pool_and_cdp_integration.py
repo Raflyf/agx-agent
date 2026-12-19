@@ -837,6 +837,33 @@ class CliCdpTuiMcpIntegrationTests(_IsolatedAgxHomeTestCase):
             self.assertFalse((xdg_root / "opencode").exists())
             self.assertFalse((codex_home / "prompts").exists())
 
+    def test_refresh_installed_relay_assets_updates_opencode_plugin_and_commands(self) -> None:
+        state = _pro_state(email="refresh-oc@example.com", gaia_id="6061")
+        fake_home = self.base_dir / "fakehome_oc"
+        fake_home.mkdir(parents=True, exist_ok=True)
+        xdg_root = self.base_dir / "xdg_oc"
+        oc_dir = xdg_root / "opencode"
+        (oc_dir / "commands").mkdir(parents=True, exist_ok=True)
+        (oc_dir / "plugins").mkdir(parents=True, exist_ok=True)
+        (oc_dir / "commands" / "gemini-web-neon.md").write_text("# stale\n", encoding="utf-8")
+        (oc_dir / "plugins" / "agx-relay.ts").write_text("// stale\n", encoding="utf-8")
+        with (
+            mock.patch.object(mra.Path, "home", return_value=fake_home),
+            mock.patch.dict(
+                "os.environ",
+                {"XDG_CONFIG_HOME": str(xdg_root), "CODEX_HOME": str(fake_home / "codex")},
+                clear=False,
+            ),
+        ):
+            updated = mra.refresh_installed_relay_assets(state)
+            self.assertEqual(updated, ["OpenCode"])
+            plugin = (oc_dir / "plugins" / "agx-relay.ts").read_text(encoding="utf-8")
+            cmd = (oc_dir / "commands" / "gemini-web-neon.md").read_text(encoding="utf-8")
+            self.assertIn("agx_swarm_mode", plugin)
+            self.assertIn("swarm mode", plugin.lower())
+            self.assertIn("agx_swarm_mode", cmd)
+            self.assertIn("gemini_web", cmd)
+
     def test_cli_version_flag_and_posix_zombie_pid_detection(self) -> None:
         # 1) `agx --version` and `agx -V` route through `ga.main(...)` cleanly and exit 0
         for flag in ("--version", "-V"):
